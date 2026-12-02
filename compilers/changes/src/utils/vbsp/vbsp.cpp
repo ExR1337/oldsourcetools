@@ -931,9 +931,6 @@ int RunVBSP( int argc, char **argv )
 
 	Msg( "Valve Software - vbsp.exe (" OLDSOURCE_BUILD_DATE ", Old Source format)\n" );
 
-	// Old Source compilers: a clock limit left by a compile that didn't finish goes back
-	CmdLib_RestoreLeftoverClock();
-
 	for (i=1 ; i<argc ; i++)
 	{
 		if (!stricmp(argv[i],"-threads"))

@@ -56,9 +56,6 @@ bool		g_bUseRadius = false;
 double		g_VisRadius = 4096.0f * 4096.0f;
 
 bool		g_bLowPriority = false;
-bool		g_bFullSpeed = false;	// Old Source compilers: no Efficiency mode (-fullspeed)
-int			g_nMaxClockMHz = 0;		// Old Source compilers: -maxclock <MHz>
-bool		g_bNoBoost = false;		// Old Source compilers: -noboost
 
 //=============================================================================
 
@@ -963,28 +960,6 @@ int ParseCommandLine( int argc, char **argv )
 		{
 			g_bLowPriority = true;
 		}
-		else if( !Q_stricmp( argv[i], "-fullspeed" ) )
-		{
-			g_bFullSpeed = true;
-		}
-		else if( !Q_stricmp( argv[i], "-maxclock" ) )
-		{
-			// Old Source compilers: highest processor clock while vvis runs, in MHz
-			if ( i + 1 < argc )
-			{
-				g_nMaxClockMHz = atoi( argv[i+1] );
-				i++;
-			}
-			if ( g_nMaxClockMHz < 400 )
-			{
-				Warning( "-maxclock needs the highest clock in MHz after it, like -maxclock 4400\n" );
-				return -1;
-			}
-		}
-		else if( !Q_stricmp( argv[i], "-noboost" ) )
-		{
-			g_bNoBoost = true;
-		}
 		else if ( !Q_stricmp( argv[i], "-FullMinidumps" ) )
 		{
 			EnableFullMinidumps( true );
@@ -1054,11 +1029,6 @@ void PrintUsage( int argc, char **argv )
 		"  -mpi            : Use VMPI to distribute computations.\n"
 #endif
 		"  -low            : Run as an idle-priority process.\n"
-		"  -fullspeed      : Let Windows boost the processor as high as it can (by default\n"
-		"                    vvis runs in Windows Efficiency mode, at efficient clocks).\n"
-		"  -maxclock <MHz> : Limit the processor clock while vvis runs, like -maxclock 4400\n"
-		"                    (in the Windows power plan; put back when it finishes).\n"
-		"  -noboost        : Turn the processor's boost off while vvis runs (slower, cooler).\n"
 		"                    env_fog_controller specifies one.\n"
 		"\n"
 		"  -vproject <directory> : Override the VPROJECT environment variable.\n"
@@ -1121,9 +1091,6 @@ int RunVVis( int argc, char **argv )
 
 	Msg( "Valve Software - vvis.exe (" OLDSOURCE_BUILD_DATE ", Old Source format)\n" );
 
-	// Old Source compilers: a clock limit left by a compile that didn't finish goes back
-	CmdLib_RestoreLeftoverClock();
-
 	verbose = false;
 
 	LoadCmdLineFromFile( argc, argv, source, "vvis" );
@@ -1170,20 +1137,6 @@ int RunVVis( int argc, char **argv )
 	{
 		SetLowPriority();
 	}
-
-	// Old Source compilers: vvis keeps every thread fully busy for a long time, so by
-	// default Windows runs it at efficient clocks instead of boost clocks
-	if ( !g_bFullSpeed )
-	{
-		if ( SetEfficiencyMode() )
-			Msg( "Efficiency mode: on (efficient clocks instead of boost clocks; -fullspeed turns it off)\n" );
-		else
-			Msg( "Efficiency mode: not available in this Windows (needs Windows 10 1709 or newer)\n" );
-	}
-
-	// Old Source compilers: limit the processor clock while vvis runs (-maxclock, -noboost)
-	if ( g_nMaxClockMHz > 0 || g_bNoBoost )
-		CmdLib_LimitClock( g_nMaxClockMHz, g_bNoBoost );
 
 	ThreadSetDefault ();
 

@@ -16,27 +16,6 @@ INSTALLING
    folder. "Turn maps from newer compilers into the Old Source format" can stay ticked:
    with these compilers it finds nothing to change.
 
-EFFICIENCY MODE
-vvis runs in Windows Efficiency mode by default (the same as "Efficiency mode" in the Task
-Manager): Windows runs it at efficient clocks instead of boosting the processor as high as
-it can. vvis keeps every thread fully busy for a long time, which otherwise pushes boost
-clocks and voltage very high on some processors. It takes a little longer. Add -fullspeed
-to vvis's command line to turn it off. vrad does the same with -efficiency (off unless you
-add it). Needs Windows 10 1709 or newer; on older Windows they run as before.
-
-CLOCK LIMIT
-If your PC is unstable at the processor's highest boost clock, add one of these to vvis's
-(and vrad's) command line:
-    -maxclock 4400   the processor runs at most 4400 MHz (use your own number)
-    -noboost         the processor's boost is off (slower, but works on every PC)
-While the compiler runs, it changes that setting in the active Windows power plan
-("Maximum processor frequency" or "Processor performance boost mode") and puts it back when
-it finishes, stops with an error or its window is closed. If the PC turns off in the middle,
-the next vbsp, vvis or vrad puts it back (running vvis.exe once with nothing after it does
-too). If the clock still goes over the limit, your processor or board ignores the frequency
-setting: use -noboost. In Hammer, add it in Run Map (Expert) to vvis's parameters; in Old
-Source Port Tool, add it to the vvis line of your compile preset.
-
 The compilers have to sit in a game's bin\x64 folder: they find the game's base content
 (the hl2 folder) from the folder they are in. If a Steam update ever puts Valve's files
 back, copy the five files again.

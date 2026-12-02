@@ -113,9 +113,6 @@ float		luxeldensity = 1.0;
 unsigned	num_degenerate_faces;
 
 qboolean	g_bLowPriority = false;
-bool		g_bEfficiencyMode = false;	// Old Source compilers: -efficiency
-int			g_nMaxClockMHz = 0;			// Old Source compilers: -maxclock <MHz>
-bool		g_bNoBoost = false;			// Old Source compilers: -noboost
 qboolean	g_bLogHashData = false;
 bool		g_bNoDetailLighting = false;
 double		g_flStartTime;
@@ -2144,17 +2141,6 @@ void VRAD_LoadBSP( char const *pFilename )
 	{
 		SetLowPriority();
 	}
-	// Old Source compilers: efficient clocks instead of boost clocks (-efficiency)
-	if( g_bEfficiencyMode )
-	{
-		if ( SetEfficiencyMode() )
-			Msg( "Efficiency mode: on (efficient clocks instead of boost clocks)\n" );
-		else
-			Msg( "Efficiency mode: not available in this Windows (needs Windows 10 1709 or newer)\n" );
-	}
-	// Old Source compilers: limit the processor clock while vrad runs (-maxclock, -noboost)
-	if ( g_nMaxClockMHz > 0 || g_bNoBoost )
-		CmdLib_LimitClock( g_nMaxClockMHz, g_bNoBoost );
 
 	strcpy( level_name, source );
 
@@ -2580,28 +2566,6 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
 		{
 			g_bLowPriority = true;
 		}
-		else if( !Q_stricmp( argv[i], "-efficiency" ) )
-		{
-			g_bEfficiencyMode = true;
-		}
-		else if( !Q_stricmp( argv[i], "-maxclock" ) )
-		{
-			// Old Source compilers: highest processor clock while vrad runs, in MHz
-			if ( i + 1 < argc )
-			{
-				g_nMaxClockMHz = atoi( argv[i+1] );
-				i++;
-			}
-			if ( g_nMaxClockMHz < 400 )
-			{
-				Warning( "-maxclock needs the highest clock in MHz after it, like -maxclock 4400\n" );
-				return -1;
-			}
-		}
-		else if( !Q_stricmp( argv[i], "-noboost" ) )
-		{
-			g_bNoBoost = true;
-		}
 		else if( !Q_stricmp( argv[i], "-loghash" ) )
 		{
 			g_bLogHashData = true;
@@ -2860,11 +2824,6 @@ void PrintUsage( int argc, char **argv )
 		"  -final          : High quality processing. equivalent to -extrasky 16.\n"
 		"  -extrasky n     : trace N times as many rays for indirect light and sky ambient.\n"
 		"  -low            : Run as an idle-priority process.\n"
-		"  -efficiency     : Run in Windows Efficiency mode: efficient clocks instead of\n"
-		"                    boost clocks (slower, cooler).\n"
-		"  -maxclock <MHz> : Limit the processor clock while vrad runs, like -maxclock 4400\n"
-		"                    (in the Windows power plan; put back when it finishes).\n"
-		"  -noboost        : Turn the processor's boost off while vrad runs (slower, cooler).\n"
 #ifdef MPI
 		"  -mpi            : Use VMPI to distribute computations.\n"
 #endif
@@ -2958,9 +2917,6 @@ int RunVRAD( int argc, char **argv )
 #endif
 
 	Msg("\n      Valve Radiosity Simulator     \n");
-
-	// Old Source compilers: a clock limit left by a compile that didn't finish goes back
-	CmdLib_RestoreLeftoverClock();
 
 	verbose = true;  // Originally FALSE
 

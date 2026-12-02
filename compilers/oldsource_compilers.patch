@@ -183,405 +183,6 @@ index 607bb5e..d09796c 100644
  			strcpy (key, ep->key);
  			StripTrailing (key);
  			strcpy (value, ep->value);
-diff --git a/src/utils/common/cmdlib.cpp b/src/utils/common/cmdlib.cpp
-index 6451811..53ec2f8 100644
---- a/src/utils/common/cmdlib.cpp
-+++ b/src/utils/common/cmdlib.cpp
-@@ -394,6 +394,9 @@ void CmdLib_AtCleanup( CleanupFn pFn )
- 
- void CmdLib_Cleanup()
- {
-+	// Old Source compilers: the power plan back as it was (-maxclock, -noboost)
-+	CmdLib_RestoreClock();
-+
- 	CloseSpewFunctionLogFile();
- 
- 	CmdLib_TermFileSystem();
-@@ -413,7 +416,364 @@ void CmdLib_Cleanup()
- 
- void CmdLib_Exit( int exitCode )
- {
-+	// Old Source compilers: the power plan back as it was (-maxclock, -noboost)
-+	CmdLib_RestoreClock();
-+
- 	TerminateProcess( GetCurrentProcess(), 1 );
-+}
-+
-+//-----------------------------------------------------------------------------
-+// Old Source compilers: processor clock limit (-maxclock <MHz>, -noboost).
-+// Some processors aren't stable at their highest boost clock when vvis or vrad keep every
-+// thread busy for a long time. While the compiler runs, the active Windows power plan gets
-+// "Maximum processor frequency" (-maxclock) or "Processor performance boost mode: Disabled"
-+// (-noboost). The old values go into a file in the temp folder before anything changes, and
-+// are put back when the compiler finishes (CmdLib_Cleanup), stops with an error (CmdLib_Exit)
-+// or its window is closed (console handler). If the PC turns off in the middle, the next vbsp,
-+// vvis or vrad puts them back (CmdLib_RestoreLeftoverClock).
-+//-----------------------------------------------------------------------------
-+
-+typedef DWORD ( WINAPI *PowerGetActiveSchemeFn )( HKEY, GUID ** );
-+typedef DWORD ( WINAPI *PowerReadValueIndexFn )( HKEY, const GUID *, const GUID *, const GUID *, LPDWORD );
-+typedef DWORD ( WINAPI *PowerWriteValueIndexFn )( HKEY, const GUID *, const GUID *, const GUID *, DWORD );
-+typedef DWORD ( WINAPI *PowerSetActiveSchemeFn )( HKEY, const GUID * );
-+
-+// Processor power management (SUB_PROCESSOR)
-+static const GUID s_ProcessorSubgroup = { 0x54533251, 0x82be, 0x4824, { 0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00 } };
-+// Maximum processor frequency, in MHz, 0 = no limit (PROCFREQMAX, and PROCFREQMAX1 for the
-+// second class of cores on processors that have two)
-+static const GUID s_MaxFrequency = { 0x75b0ae3f, 0xbce0, 0x45a7, { 0x8c, 0x89, 0xc9, 0x61, 0x1c, 0x25, 0xe1, 0x00 } };
-+static const GUID s_MaxFrequency1 = { 0x75b0ae3f, 0xbce0, 0x45a7, { 0x8c, 0x89, 0xc9, 0x61, 0x1c, 0x25, 0xe1, 0x01 } };
-+// Processor performance boost mode, 0 = Disabled (PERFBOOSTMODE)
-+static const GUID s_BoostMode = { 0xbe337238, 0x0d82, 0x4146, { 0xa9, 0x60, 0x4f, 0x37, 0x49, 0xd4, 0x70, 0xc7 } };
-+
-+struct PowerApi_t
-+{
-+	PowerGetActiveSchemeFn GetActiveScheme;
-+	PowerReadValueIndexFn ReadAC, ReadDC;
-+	PowerWriteValueIndexFn WriteAC, WriteDC;
-+	PowerSetActiveSchemeFn SetActiveScheme;
-+};
-+
-+struct ClockValue_t
-+{
-+	GUID setting;
-+	DWORD ac, dc;
-+};
-+
-+#define MAX_CLOCK_VALUES 4
-+
-+static volatile LONG s_nClockLimited = 0;
-+
-+static bool LoadPowerApi( PowerApi_t &api )
-+{
-+	HMODULE hPowrProf = LoadLibraryA( "powrprof.dll" );
-+	if ( !hPowrProf )
-+		return false;
-+	api.GetActiveScheme = (PowerGetActiveSchemeFn)GetProcAddress( hPowrProf, "PowerGetActiveScheme" );
-+	api.ReadAC = (PowerReadValueIndexFn)GetProcAddress( hPowrProf, "PowerReadACValueIndex" );
-+	api.ReadDC = (PowerReadValueIndexFn)GetProcAddress( hPowrProf, "PowerReadDCValueIndex" );
-+	api.WriteAC = (PowerWriteValueIndexFn)GetProcAddress( hPowrProf, "PowerWriteACValueIndex" );
-+	api.WriteDC = (PowerWriteValueIndexFn)GetProcAddress( hPowrProf, "PowerWriteDCValueIndex" );
-+	api.SetActiveScheme = (PowerSetActiveSchemeFn)GetProcAddress( hPowrProf, "PowerSetActiveScheme" );
-+	return api.GetActiveScheme && api.ReadAC && api.ReadDC && api.WriteAC && api.WriteDC && api.SetActiveScheme;
-+}
-+
-+static void ClockLimitFilePath( char *pOut, int nOutSize )
-+{
-+	char temp[MAX_PATH];
-+	DWORD n = GetTempPathA( sizeof( temp ), temp );
-+	if ( n == 0 || n >= sizeof( temp ) )
-+		temp[0] = 0;
-+	V_snprintf( pOut, nOutSize, "%soldsource_compilers_clocklimit.txt", temp );
-+}
-+
-+static void GuidToHex( const GUID &guid, char *pOut )	// 33 chars
-+{
-+	const unsigned char *p = (const unsigned char *)&guid;
-+	for ( int i = 0; i < 16; i++ )
-+		V_snprintf( pOut + i * 2, 3, "%02x", p[i] );
-+}
-+
-+static bool HexToGuid( const char *pIn, GUID &guid )
-+{
-+	if ( strlen( pIn ) != 32 )
-+		return false;
-+	unsigned char *p = (unsigned char *)&guid;
-+	for ( int i = 0; i < 16; i++ )
-+	{
-+		unsigned int b;
-+		if ( sscanf( pIn + i * 2, "%2x", &b ) != 1 )
-+			return false;
-+		p[i] = (unsigned char)b;
-+	}
-+	return true;
-+}
-+
-+// One lock for every Old Source compiler, so two of them never change the plan at once
-+static HANDLE LockClockLimit()
-+{
-+	HANDLE hMutex = CreateMutexA( NULL, FALSE, "Local\\OldSourceCompilersClockLimit" );
-+	if ( hMutex )
-+		WaitForSingleObject( hMutex, 10000 );
-+	return hMutex;
-+}
-+
-+static void UnlockClockLimit( HANDLE hMutex )
-+{
-+	if ( hMutex )
-+	{
-+		ReleaseMutex( hMutex );
-+		CloseHandle( hMutex );
-+	}
-+}
-+
-+static void WriteClockValues( PowerApi_t &api, const GUID &scheme, const ClockValue_t *pValues, int nValues )
-+{
-+	for ( int i = 0; i < nValues; i++ )
-+	{
-+		api.WriteAC( NULL, &scheme, &s_ProcessorSubgroup, &pValues[i].setting, pValues[i].ac );
-+		api.WriteDC( NULL, &scheme, &s_ProcessorSubgroup, &pValues[i].setting, pValues[i].dc );
-+	}
-+	// Windows uses changed values of the active plan once it is set active again
-+	GUID *pActive = NULL;
-+	if ( api.GetActiveScheme( NULL, &pActive ) == ERROR_SUCCESS && pActive )
-+	{
-+		if ( memcmp( pActive, &scheme, sizeof( GUID ) ) == 0 )
-+			api.SetActiveScheme( NULL, &scheme );
-+		LocalFree( pActive );
-+	}
-+}
-+
-+static bool ProcessCreationTime( HANDLE hProcess, unsigned long &low, unsigned long &high )
-+{
-+	FILETIME createTime, exitTime, kernelTime, userTime;
-+	if ( !GetProcessTimes( hProcess, &createTime, &exitTime, &kernelTime, &userTime ) )
-+		return false;
-+	low = createTime.dwLowDateTime;
-+	high = createTime.dwHighDateTime;
-+	return true;
-+}
-+
-+// Puts back the values kept in the file. bOwn: only the ones this compiler kept; otherwise
-+// the ones a compiler that isn't running anymore left behind.
-+static bool RestoreClockFromFile( bool bOwn )
-+{
-+	char path[MAX_PATH + 64];
-+	ClockLimitFilePath( path, sizeof( path ) );
-+	HANDLE hFile = CreateFileA( path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL );
-+	if ( hFile == INVALID_HANDLE_VALUE )
-+		return false;
-+	char text[2048];
-+	DWORD nRead = 0;
-+	BOOL bRead = ReadFile( hFile, text, sizeof( text ) - 1, &nRead, NULL );
-+	CloseHandle( hFile );
-+	if ( !bRead )
-+		return false;
-+	text[nRead] = 0;
-+
-+	unsigned long pid = 0, createLow = 0, createHigh = 0;
-+	char schemeHex[64];
-+	GUID scheme;
-+	if ( sscanf( text, "%lu %lu %lu %40s", &pid, &createLow, &createHigh, schemeHex ) != 4 || !HexToGuid( schemeHex, scheme ) )
-+	{
-+		DeleteFileA( path );	// not a file these compilers wrote
-+		return false;
-+	}
-+	ClockValue_t values[MAX_CLOCK_VALUES];
-+	int nValues = 0;
-+	const char *pLine = strchr( text, '\n' );
-+	while ( pLine && nValues < MAX_CLOCK_VALUES )
-+	{
-+		pLine++;
-+		char settingHex[64];
-+		unsigned long ac, dc;
-+		if ( sscanf( pLine, "%40s %lu %lu", settingHex, &ac, &dc ) != 3 || !HexToGuid( settingHex, values[nValues].setting ) )
-+			break;
-+		values[nValues].ac = ac;
-+		values[nValues].dc = dc;
-+		nValues++;
-+		pLine = strchr( pLine, '\n' );
-+	}
-+
-+	if ( pid != GetCurrentProcessId() )
-+	{
-+		if ( bOwn )
-+			return false;	// another compiler's
-+		// Still running? Then it is that compiler's limit, and it puts it back itself.
-+		HANDLE hProcess = OpenProcess( 0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */ | SYNCHRONIZE, FALSE, pid );
-+		if ( hProcess )
-+		{
-+			unsigned long low, high;
-+			bool bRunning = WaitForSingleObject( hProcess, 0 ) == WAIT_TIMEOUT &&
-+				ProcessCreationTime( hProcess, low, high ) && low == createLow && high == createHigh;
-+			CloseHandle( hProcess );
-+			if ( bRunning )
-+				return false;
-+		}
-+	}
-+
-+	PowerApi_t api;
-+	if ( !LoadPowerApi( api ) )
-+		return false;
-+	WriteClockValues( api, scheme, values, nValues );
-+	DeleteFileA( path );
-+	return true;
-+}
-+
-+static BOOL WINAPI ClockLimitCtrlHandler( DWORD dwCtrlType )
-+{
-+	// Ctrl+C, Ctrl+Break, closing the window, logging off, shutting down
-+	CmdLib_RestoreClock();
-+	return FALSE;	// and let Windows go on closing the compiler
-+}
-+
-+void CmdLib_RestoreClock()
-+{
-+	if ( InterlockedExchange( &s_nClockLimited, 0 ) == 0 )
-+		return;
-+	HANDLE hLock = LockClockLimit();
-+	if ( RestoreClockFromFile( true ) )
-+		Msg( "Clock limit: the power plan is back as it was\n" );
-+	UnlockClockLimit( hLock );
-+}
-+
-+void CmdLib_RestoreLeftoverClock()
-+{
-+	HANDLE hLock = LockClockLimit();
-+	if ( RestoreClockFromFile( false ) )
-+		Msg( "Clock limit: a compile that didn't finish had left the power plan limited; it is back as it was\n" );
-+	UnlockClockLimit( hLock );
-+}
-+
-+bool CmdLib_LimitClock( int nMaxMHz, bool bNoBoost )
-+{
-+	if ( nMaxMHz <= 0 && !bNoBoost )
-+		return false;
-+	if ( s_nClockLimited )
-+		return true;
-+
-+	HANDLE hLock = LockClockLimit();
-+
-+	// A limit from a compile that didn't finish goes back first
-+	if ( RestoreClockFromFile( false ) )
-+		Msg( "Clock limit: a compile that didn't finish had left the power plan limited; it is back as it was\n" );
-+
-+	char path[MAX_PATH + 64];
-+	ClockLimitFilePath( path, sizeof( path ) );
-+	if ( GetFileAttributesA( path ) != INVALID_FILE_ATTRIBUTES )
-+	{
-+		Warning( "Clock limit: another compiler that is running has the power plan limited; this one runs under its limit until it finishes\n" );
-+		UnlockClockLimit( hLock );
-+		return false;
-+	}
-+
-+	PowerApi_t api;
-+	GUID *pScheme = NULL;
-+	if ( !LoadPowerApi( api ) || api.GetActiveScheme( NULL, &pScheme ) != ERROR_SUCCESS || !pScheme )
-+	{
-+		Warning( "Clock limit: couldn't read the Windows power plan, so the clock isn't limited\n" );
-+		UnlockClockLimit( hLock );
-+		return false;
-+	}
-+	GUID scheme = *pScheme;
-+	LocalFree( pScheme );
-+
-+	const GUID *pSettings[MAX_CLOCK_VALUES];
-+	DWORD newValues[MAX_CLOCK_VALUES];
-+	int nSettings = 0;
-+	if ( nMaxMHz > 0 )
-+	{
-+		pSettings[nSettings] = &s_MaxFrequency;
-+		newValues[nSettings++] = (DWORD)nMaxMHz;
-+		pSettings[nSettings] = &s_MaxFrequency1;
-+		newValues[nSettings++] = (DWORD)nMaxMHz;
-+	}
-+	if ( bNoBoost )
-+	{
-+		pSettings[nSettings] = &s_BoostMode;
-+		newValues[nSettings++] = 0;
-+	}
-+
-+	// The old values (a setting this Windows doesn't have is left out)
-+	ClockValue_t saved[MAX_CLOCK_VALUES];
-+	DWORD savedNew[MAX_CLOCK_VALUES];
-+	int nSaved = 0;
-+	for ( int i = 0; i < nSettings; i++ )
-+	{
-+		DWORD ac, dc;
-+		if ( api.ReadAC( NULL, &scheme, &s_ProcessorSubgroup, pSettings[i], &ac ) != ERROR_SUCCESS ||
-+			api.ReadDC( NULL, &scheme, &s_ProcessorSubgroup, pSettings[i], &dc ) != ERROR_SUCCESS )
-+			continue;
-+		saved[nSaved].setting = *pSettings[i];
-+		saved[nSaved].ac = ac;
-+		saved[nSaved].dc = dc;
-+		savedNew[nSaved] = newValues[i];
-+		nSaved++;
-+	}
-+	if ( nSaved == 0 )
-+	{
-+		Warning( "Clock limit: this Windows doesn't have the power plan setting for it, so the clock isn't limited\n" );
-+		UnlockClockLimit( hLock );
-+		return false;
-+	}
-+
-+	// Keep the old values first, so they can go back even if the PC turns off
-+	unsigned long createLow = 0, createHigh = 0;
-+	ProcessCreationTime( GetCurrentProcess(), createLow, createHigh );
-+	char text[2048], hex[33];
-+	GuidToHex( scheme, hex );
-+	int len = V_snprintf( text, sizeof( text ), "%lu %lu %lu %s\n", (unsigned long)GetCurrentProcessId(), createLow, createHigh, hex );
-+	for ( int i = 0; i < nSaved; i++ )
-+	{
-+		GuidToHex( saved[i].setting, hex );
-+		len += V_snprintf( text + len, sizeof( text ) - len, "%s %lu %lu\n", hex, (unsigned long)saved[i].ac, (unsigned long)saved[i].dc );
-+	}
-+	HANDLE hFile = CreateFileA( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
-+	DWORD nWritten = 0;
-+	bool bKept = hFile != INVALID_HANDLE_VALUE && WriteFile( hFile, text, len, &nWritten, NULL ) && nWritten == (DWORD)len;
-+	if ( hFile != INVALID_HANDLE_VALUE )
-+	{
-+		FlushFileBuffers( hFile );
-+		CloseHandle( hFile );
-+	}
-+	if ( !bKept )
-+	{
-+		DeleteFileA( path );
-+		Warning( "Clock limit: couldn't write %s to keep the power plan's old values, so the clock isn't limited\n", path );
-+		UnlockClockLimit( hLock );
-+		return false;
-+	}
-+
-+	DWORD err = ERROR_SUCCESS;
-+	for ( int i = 0; i < nSaved; i++ )
-+	{
-+		DWORD errAC = api.WriteAC( NULL, &scheme, &s_ProcessorSubgroup, &saved[i].setting, savedNew[i] );
-+		DWORD errDC = api.WriteDC( NULL, &scheme, &s_ProcessorSubgroup, &saved[i].setting, savedNew[i] );
-+		if ( errAC != ERROR_SUCCESS )
-+			err = errAC;
-+		else if ( errDC != ERROR_SUCCESS )
-+			err = errDC;
-+	}
-+	if ( err != ERROR_SUCCESS )
-+	{
-+		WriteClockValues( api, scheme, saved, nSaved );
-+		DeleteFileA( path );
-+		Warning( "Clock limit: Windows didn't let the compiler change the power plan (error %lu%s), so the clock isn't limited\n",
-+			(unsigned long)err, err == ERROR_ACCESS_DENIED ? ", access denied: run it as administrator" : "" );
-+		UnlockClockLimit( hLock );
-+		return false;
-+	}
-+	api.SetActiveScheme( NULL, &scheme );
-+	InterlockedExchange( &s_nClockLimited, 1 );
-+	SetConsoleCtrlHandler( ClockLimitCtrlHandler, TRUE );
-+	UnlockClockLimit( hLock );
-+
-+	if ( nMaxMHz > 0 )
-+		Msg( "Clock limit: at most %d MHz while this compiler runs (Windows power plan, put back when it finishes)\n", nMaxMHz );
-+	if ( bNoBoost )
-+		Msg( "Clock limit: boost off while this compiler runs (Windows power plan, put back when it finishes)\n" );
-+	return true;
- }	
- 
- 
-diff --git a/src/utils/common/cmdlib.h b/src/utils/common/cmdlib.h
-index 732222b..c05b74c 100644
---- a/src/utils/common/cmdlib.h
-+++ b/src/utils/common/cmdlib.h
-@@ -131,6 +131,15 @@ void CmdLib_AtCleanup( CleanupFn pFn );	// register a callback when Cleanup() is
- void CmdLib_Cleanup();
- void CmdLib_Exit( int exitCode );	// Use this to cleanup and call exit().
- 
-+// Old Source compilers: limit the processor clock while this compiler runs (-maxclock <MHz>,
-+// -noboost) through the active Windows power plan. The old values are put back when the
-+// compiler finishes, stops with an error or its window is closed; they are kept in a file in
-+// the temp folder first, so if the PC turns off in the middle the next vbsp, vvis or vrad puts
-+// them back (CmdLib_RestoreLeftoverClock).
-+bool CmdLib_LimitClock( int nMaxMHz, bool bNoBoost );
-+void CmdLib_RestoreClock();
-+void CmdLib_RestoreLeftoverClock();
-+
- // entrypoint if chaining spew functions
- SpewRetval_t CmdLib_SpewOutputFunc( SpewType_t type, char const *pMsg );
- unsigned short SetConsoleTextColor( int red, int green, int blue, int intensity );
 diff --git a/src/utils/common/oldsourceformat.h b/src/utils/common/oldsourceformat.h
 new file mode 100644
 index 0000000..c922c0c
@@ -1034,57 +635,6 @@ index 0000000..c922c0c
 +}
 +
 +#endif // OLDSOURCEFORMAT_H
-diff --git a/src/utils/common/threads.cpp b/src/utils/common/threads.cpp
-index 74e457a..73143cf 100644
---- a/src/utils/common/threads.cpp
-+++ b/src/utils/common/threads.cpp
-@@ -128,6 +128,31 @@ void SetLowPriority()
- }
- 
- 
-+//-----------------------------------------------------------------------------
-+// Old Source compilers: Windows Efficiency mode (EcoQoS). The processor runs this
-+// process's threads at efficient clocks (on efficiency cores, where it has them)
-+// instead of boosting them as high as it can: the same as "Efficiency mode" in the
-+// Task Manager. The 64-bit compilers keep every thread they start fully busy, which
-+// on some processors pushes boost clocks and voltage much higher than the old ones
-+// did. Windows 10 1709 and newer; on older Windows it does nothing (returns false).
-+//-----------------------------------------------------------------------------
-+bool SetEfficiencyMode()
-+{
-+	typedef BOOL ( WINAPI *SetProcessInformationFn )( HANDLE, int, LPVOID, DWORD );
-+	HMODULE hKernel = GetModuleHandleA( "kernel32.dll" );
-+	if ( !hKernel )
-+		return false;
-+	SetProcessInformationFn pSet = (SetProcessInformationFn)GetProcAddress( hKernel, "SetProcessInformation" );
-+	if ( !pSet )
-+		return false;
-+	struct { ULONG Version, ControlMask, StateMask; } state;
-+	state.Version = 1;		// PROCESS_POWER_THROTTLING_CURRENT_VERSION
-+	state.ControlMask = 1;	// PROCESS_POWER_THROTTLING_EXECUTION_SPEED: decided here...
-+	state.StateMask = 1;	// ...and switched on
-+	return pSet( GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &state, sizeof( state ) ) != 0;
-+}
-+
-+
- void ThreadSetDefault (void)
- {
- 	SYSTEM_INFO info;
-diff --git a/src/utils/common/threads.h b/src/utils/common/threads.h
-index 0908b67..262fad7 100644
---- a/src/utils/common/threads.h
-+++ b/src/utils/common/threads.h
-@@ -42,6 +42,10 @@ enum ERunThreadsPriority
- // Put the process into an idle priority class so it doesn't hog the UI.
- void SetLowPriority();
- 
-+// Old Source compilers: Windows Efficiency mode (EcoQoS), efficient clocks instead of
-+// boost clocks. False when Windows doesn't have it (older than Windows 10 1709).
-+bool SetEfficiencyMode();
-+
- void ThreadSetDefault (void);
- int	GetThreadWork (void);
- 
 diff --git a/src/utils/vbsp/cubemap.cpp b/src/utils/vbsp/cubemap.cpp
 index 829efdf..84cb44c 100644
 --- a/src/utils/vbsp/cubemap.cpp
@@ -1188,7 +738,7 @@ index 3f00d0d..e712a3a 100644
  
  
 diff --git a/src/utils/vbsp/vbsp.cpp b/src/utils/vbsp/vbsp.cpp
-index fc69b33..1a405a4 100644
+index fc69b33..c8b7c03 100644
 --- a/src/utils/vbsp/vbsp.cpp
 +++ b/src/utils/vbsp/vbsp.cpp
 @@ -19,6 +19,7 @@
@@ -1199,20 +749,17 @@ index fc69b33..1a405a4 100644
  
  extern float		g_maxLightmapDimension;
  
-@@ -928,7 +929,10 @@ int RunVBSP( int argc, char **argv )
+@@ -928,7 +929,7 @@ int RunVBSP( int argc, char **argv )
  
  	LoadCmdLineFromFile( argc, argv, mapbase, "vbsp" );
  
 -	Msg( "Valve Software - vbsp.exe (%s)\n", __DATE__ );
 +	Msg( "Valve Software - vbsp.exe (" OLDSOURCE_BUILD_DATE ", Old Source format)\n" );
-+
-+	// Old Source compilers: a clock limit left by a compile that didn't finish goes back
-+	CmdLib_RestoreLeftoverClock();
  
  	for (i=1 ; i<argc ; i++)
  	{
 diff --git a/src/utils/vrad/vrad.cpp b/src/utils/vrad/vrad.cpp
-index 2417715..902d788 100644
+index 2417715..a7e5d1b 100644
 --- a/src/utils/vrad/vrad.cpp
 +++ b/src/utils/vrad/vrad.cpp
 @@ -19,6 +19,7 @@
@@ -1223,76 +770,7 @@ index 2417715..902d788 100644
  
  #define ALLOWDEBUGOPTIONS (0 || _DEBUG)
  
-@@ -112,6 +113,9 @@ float		luxeldensity = 1.0;
- unsigned	num_degenerate_faces;
- 
- qboolean	g_bLowPriority = false;
-+bool		g_bEfficiencyMode = false;	// Old Source compilers: -efficiency
-+int			g_nMaxClockMHz = 0;			// Old Source compilers: -maxclock <MHz>
-+bool		g_bNoBoost = false;			// Old Source compilers: -noboost
- qboolean	g_bLogHashData = false;
- bool		g_bNoDetailLighting = false;
- double		g_flStartTime;
-@@ -2140,6 +2144,17 @@ void VRAD_LoadBSP( char const *pFilename )
- 	{
- 		SetLowPriority();
- 	}
-+	// Old Source compilers: efficient clocks instead of boost clocks (-efficiency)
-+	if( g_bEfficiencyMode )
-+	{
-+		if ( SetEfficiencyMode() )
-+			Msg( "Efficiency mode: on (efficient clocks instead of boost clocks)\n" );
-+		else
-+			Msg( "Efficiency mode: not available in this Windows (needs Windows 10 1709 or newer)\n" );
-+	}
-+	// Old Source compilers: limit the processor clock while vrad runs (-maxclock, -noboost)
-+	if ( g_nMaxClockMHz > 0 || g_bNoBoost )
-+		CmdLib_LimitClock( g_nMaxClockMHz, g_bNoBoost );
- 
- 	strcpy( level_name, source );
- 
-@@ -2565,6 +2580,28 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
- 		{
- 			g_bLowPriority = true;
- 		}
-+		else if( !Q_stricmp( argv[i], "-efficiency" ) )
-+		{
-+			g_bEfficiencyMode = true;
-+		}
-+		else if( !Q_stricmp( argv[i], "-maxclock" ) )
-+		{
-+			// Old Source compilers: highest processor clock while vrad runs, in MHz
-+			if ( i + 1 < argc )
-+			{
-+				g_nMaxClockMHz = atoi( argv[i+1] );
-+				i++;
-+			}
-+			if ( g_nMaxClockMHz < 400 )
-+			{
-+				Warning( "-maxclock needs the highest clock in MHz after it, like -maxclock 4400\n" );
-+				return -1;
-+			}
-+		}
-+		else if( !Q_stricmp( argv[i], "-noboost" ) )
-+		{
-+			g_bNoBoost = true;
-+		}
- 		else if( !Q_stricmp( argv[i], "-loghash" ) )
- 		{
- 			g_bLogHashData = true;
-@@ -2823,6 +2860,11 @@ void PrintUsage( int argc, char **argv )
- 		"  -final          : High quality processing. equivalent to -extrasky 16.\n"
- 		"  -extrasky n     : trace N times as many rays for indirect light and sky ambient.\n"
- 		"  -low            : Run as an idle-priority process.\n"
-+		"  -efficiency     : Run in Windows Efficiency mode: efficient clocks instead of\n"
-+		"                    boost clocks (slower, cooler).\n"
-+		"  -maxclock <MHz> : Limit the processor clock while vrad runs, like -maxclock 4400\n"
-+		"                    (in the Windows power plan; put back when it finishes).\n"
-+		"  -noboost        : Turn the processor's boost off while vrad runs (slower, cooler).\n"
- #ifdef MPI
- 		"  -mpi            : Use VMPI to distribute computations.\n"
- #endif
-@@ -2910,13 +2952,16 @@ void PrintUsage( int argc, char **argv )
+@@ -2910,9 +2911,9 @@ void PrintUsage( int argc, char **argv )
  int RunVRAD( int argc, char **argv )
  {
  #if defined(_MSC_VER) && ( _MSC_VER >= 1310 )
@@ -1304,13 +782,6 @@ index 2417715..902d788 100644
  #endif
  
  	Msg("\n      Valve Radiosity Simulator     \n");
- 
-+	// Old Source compilers: a clock limit left by a compile that didn't finish goes back
-+	CmdLib_RestoreLeftoverClock();
-+
- 	verbose = true;  // Originally FALSE
- 
- 	bool onlydetail;
 diff --git a/src/utils/vrad/vradstaticprops.cpp b/src/utils/vrad/vradstaticprops.cpp
 index cb15683..daff20b 100644
 --- a/src/utils/vrad/vradstaticprops.cpp
@@ -1392,8 +863,42 @@ index cb15683..daff20b 100644
  	}
  }
  
+diff --git a/src/utils/vvis/flow.cpp b/src/utils/vvis/flow.cpp
+index 43b2b80..5399600 100644
+--- a/src/utils/vvis/flow.cpp
++++ b/src/utils/vvis/flow.cpp
+@@ -536,6 +536,9 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+ 		}
+ 
+ 		more = 0;
++		// Old Source compilers: one value at a time, the way older compilers built this
++		// loop (the 2025 compiler turns it into 128-bit vector code)
++		#pragma loop( no_vector )
+ 		for (j=0 ; j<portallongs ; j++)
+ 		{
+ 			might[j] = ((long *)prevstack->mightsee)[j] & test[j];
+@@ -646,6 +649,9 @@ void PortalFlow (int iThread, int portalnum)
+ 	data.pstack_head.portal = p;
+ 	data.pstack_head.source = p->winding;
+ 	data.pstack_head.portalplane = p->plane;
++	// Old Source compilers: one value at a time, the way older compilers built this
++	// loop (the 2025 compiler turns it into 128-bit vector code)
++	#pragma loop( no_vector )
+ 	for (i=0 ; i<portallongs ; i++)
+ 		((long *)data.pstack_head.mightsee)[i] = ((long *)p->portalflood)[i];
+ 
+@@ -848,6 +854,9 @@ void RecursiveLeafBitFlow (int leafnum, byte *mightsee, byte *cansee)
+ 
+ 		// if this portal can see some portals we mightsee, recurse
+ 		more = 0;
++		// Old Source compilers: one value at a time, the way older compilers built this
++		// loop (the 2025 compiler turns it into 128-bit vector code)
++		#pragma loop( no_vector )
+ 		for (j=0 ; j<portallongs ; j++)
+ 		{
+ 			((long *)newmight)[j] = ((long *)mightsee)[j] 
 diff --git a/src/utils/vvis/vvis.cpp b/src/utils/vvis/vvis.cpp
-index a544c76..0a2cae5 100644
+index a544c76..f1b8422 100644
 --- a/src/utils/vvis/vvis.cpp
 +++ b/src/utils/vvis/vvis.cpp
 @@ -22,6 +22,7 @@
@@ -1404,87 +909,12 @@ index a544c76..0a2cae5 100644
  
  
  int			g_numportals;
-@@ -55,6 +56,9 @@ bool		g_bUseRadius = false;
- double		g_VisRadius = 4096.0f * 4096.0f;
- 
- bool		g_bLowPriority = false;
-+bool		g_bFullSpeed = false;	// Old Source compilers: no Efficiency mode (-fullspeed)
-+int			g_nMaxClockMHz = 0;		// Old Source compilers: -maxclock <MHz>
-+bool		g_bNoBoost = false;		// Old Source compilers: -noboost
- 
- //=============================================================================
- 
-@@ -959,6 +963,28 @@ int ParseCommandLine( int argc, char **argv )
- 		{
- 			g_bLowPriority = true;
- 		}
-+		else if( !Q_stricmp( argv[i], "-fullspeed" ) )
-+		{
-+			g_bFullSpeed = true;
-+		}
-+		else if( !Q_stricmp( argv[i], "-maxclock" ) )
-+		{
-+			// Old Source compilers: highest processor clock while vvis runs, in MHz
-+			if ( i + 1 < argc )
-+			{
-+				g_nMaxClockMHz = atoi( argv[i+1] );
-+				i++;
-+			}
-+			if ( g_nMaxClockMHz < 400 )
-+			{
-+				Warning( "-maxclock needs the highest clock in MHz after it, like -maxclock 4400\n" );
-+				return -1;
-+			}
-+		}
-+		else if( !Q_stricmp( argv[i], "-noboost" ) )
-+		{
-+			g_bNoBoost = true;
-+		}
- 		else if ( !Q_stricmp( argv[i], "-FullMinidumps" ) )
- 		{
- 			EnableFullMinidumps( true );
-@@ -1028,6 +1054,11 @@ void PrintUsage( int argc, char **argv )
- 		"  -mpi            : Use VMPI to distribute computations.\n"
- #endif
- 		"  -low            : Run as an idle-priority process.\n"
-+		"  -fullspeed      : Let Windows boost the processor as high as it can (by default\n"
-+		"                    vvis runs in Windows Efficiency mode, at efficient clocks).\n"
-+		"  -maxclock <MHz> : Limit the processor clock while vvis runs, like -maxclock 4400\n"
-+		"                    (in the Windows power plan; put back when it finishes).\n"
-+		"  -noboost        : Turn the processor's boost off while vvis runs (slower, cooler).\n"
- 		"                    env_fog_controller specifies one.\n"
- 		"\n"
- 		"  -vproject <directory> : Override the VPROJECT environment variable.\n"
-@@ -1088,7 +1119,10 @@ int RunVVis( int argc, char **argv )
+@@ -1088,7 +1089,7 @@ int RunVVis( int argc, char **argv )
  	double		start, end;
  
  
 -	Msg( "Valve Software - vvis.exe (%s)\n", __DATE__ );
 +	Msg( "Valve Software - vvis.exe (" OLDSOURCE_BUILD_DATE ", Old Source format)\n" );
-+
-+	// Old Source compilers: a clock limit left by a compile that didn't finish goes back
-+	CmdLib_RestoreLeftoverClock();
  
  	verbose = false;
  
-@@ -1137,6 +1171,20 @@ int RunVVis( int argc, char **argv )
- 		SetLowPriority();
- 	}
- 
-+	// Old Source compilers: vvis keeps every thread fully busy for a long time, so by
-+	// default Windows runs it at efficient clocks instead of boost clocks
-+	if ( !g_bFullSpeed )
-+	{
-+		if ( SetEfficiencyMode() )
-+			Msg( "Efficiency mode: on (efficient clocks instead of boost clocks; -fullspeed turns it off)\n" );
-+		else
-+			Msg( "Efficiency mode: not available in this Windows (needs Windows 10 1709 or newer)\n" );
-+	}
-+
-+	// Old Source compilers: limit the processor clock while vvis runs (-maxclock, -noboost)
-+	if ( g_nMaxClockMHz > 0 || g_bNoBoost )
-+		CmdLib_LimitClock( g_nMaxClockMHz, g_bNoBoost );
-+
- 	ThreadSetDefault ();
- 
- 	Msg ("reading %s\n", mapFile);
