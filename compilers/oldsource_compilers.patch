@@ -185,7 +185,7 @@ index 607bb5e..d09796c 100644
  			strcpy (value, ep->value);
 diff --git a/src/utils/common/oldsourceformat.h b/src/utils/common/oldsourceformat.h
 new file mode 100644
-index 0000000..b85d549
+index 0000000..c922c0c
 --- /dev/null
 +++ b/src/utils/common/oldsourceformat.h
 @@ -0,0 +1,446 @@
@@ -218,7 +218,7 @@ index 0000000..b85d549
 +#include <stdlib.h>
 +
 +// shown in the compilers' banner
-+#define OLDSOURCE_BUILD_DATE "Oct 22 2026"
++#define OLDSOURCE_BUILD_DATE "Dec 2 2026"
 +
 +//-----------------------------------------------------------------------------
 +// Light colours: ColorRGBExp32 (r, g, b, signed exponent), value = c * 2^exp / 255
@@ -635,6 +635,57 @@ index 0000000..b85d549
 +}
 +
 +#endif // OLDSOURCEFORMAT_H
+diff --git a/src/utils/common/threads.cpp b/src/utils/common/threads.cpp
+index 74e457a..73143cf 100644
+--- a/src/utils/common/threads.cpp
++++ b/src/utils/common/threads.cpp
+@@ -128,6 +128,31 @@ void SetLowPriority()
+ }
+ 
+ 
++//-----------------------------------------------------------------------------
++// Old Source compilers: Windows Efficiency mode (EcoQoS). The processor runs this
++// process's threads at efficient clocks (on efficiency cores, where it has them)
++// instead of boosting them as high as it can: the same as "Efficiency mode" in the
++// Task Manager. The 64-bit compilers keep every thread they start fully busy, which
++// on some processors pushes boost clocks and voltage much higher than the old ones
++// did. Windows 10 1709 and newer; on older Windows it does nothing (returns false).
++//-----------------------------------------------------------------------------
++bool SetEfficiencyMode()
++{
++	typedef BOOL ( WINAPI *SetProcessInformationFn )( HANDLE, int, LPVOID, DWORD );
++	HMODULE hKernel = GetModuleHandleA( "kernel32.dll" );
++	if ( !hKernel )
++		return false;
++	SetProcessInformationFn pSet = (SetProcessInformationFn)GetProcAddress( hKernel, "SetProcessInformation" );
++	if ( !pSet )
++		return false;
++	struct { ULONG Version, ControlMask, StateMask; } state;
++	state.Version = 1;		// PROCESS_POWER_THROTTLING_CURRENT_VERSION
++	state.ControlMask = 1;	// PROCESS_POWER_THROTTLING_EXECUTION_SPEED: decided here...
++	state.StateMask = 1;	// ...and switched on
++	return pSet( GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &state, sizeof( state ) ) != 0;
++}
++
++
+ void ThreadSetDefault (void)
+ {
+ 	SYSTEM_INFO info;
+diff --git a/src/utils/common/threads.h b/src/utils/common/threads.h
+index 0908b67..262fad7 100644
+--- a/src/utils/common/threads.h
++++ b/src/utils/common/threads.h
+@@ -42,6 +42,10 @@ enum ERunThreadsPriority
+ // Put the process into an idle priority class so it doesn't hog the UI.
+ void SetLowPriority();
+ 
++// Old Source compilers: Windows Efficiency mode (EcoQoS), efficient clocks instead of
++// boost clocks. False when Windows doesn't have it (older than Windows 10 1709).
++bool SetEfficiencyMode();
++
+ void ThreadSetDefault (void);
+ int	GetThreadWork (void);
+ 
 diff --git a/src/utils/vbsp/cubemap.cpp b/src/utils/vbsp/cubemap.cpp
 index 829efdf..84cb44c 100644
 --- a/src/utils/vbsp/cubemap.cpp
@@ -759,7 +810,7 @@ index fc69b33..c8b7c03 100644
  	for (i=1 ; i<argc ; i++)
  	{
 diff --git a/src/utils/vrad/vrad.cpp b/src/utils/vrad/vrad.cpp
-index 2417715..a7e5d1b 100644
+index 2417715..ac6c540 100644
 --- a/src/utils/vrad/vrad.cpp
 +++ b/src/utils/vrad/vrad.cpp
 @@ -19,6 +19,7 @@
@@ -770,7 +821,50 @@ index 2417715..a7e5d1b 100644
  
  #define ALLOWDEBUGOPTIONS (0 || _DEBUG)
  
-@@ -2910,9 +2911,9 @@ void PrintUsage( int argc, char **argv )
+@@ -112,6 +113,7 @@ float		luxeldensity = 1.0;
+ unsigned	num_degenerate_faces;
+ 
+ qboolean	g_bLowPriority = false;
++bool		g_bEfficiencyMode = false;	// Old Source compilers: -efficiency
+ qboolean	g_bLogHashData = false;
+ bool		g_bNoDetailLighting = false;
+ double		g_flStartTime;
+@@ -2140,6 +2142,14 @@ void VRAD_LoadBSP( char const *pFilename )
+ 	{
+ 		SetLowPriority();
+ 	}
++	// Old Source compilers: efficient clocks instead of boost clocks (-efficiency)
++	if( g_bEfficiencyMode )
++	{
++		if ( SetEfficiencyMode() )
++			Msg( "Efficiency mode: on (efficient clocks instead of boost clocks)\n" );
++		else
++			Msg( "Efficiency mode: not available in this Windows (needs Windows 10 1709 or newer)\n" );
++	}
+ 
+ 	strcpy( level_name, source );
+ 
+@@ -2565,6 +2575,10 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
+ 		{
+ 			g_bLowPriority = true;
+ 		}
++		else if( !Q_stricmp( argv[i], "-efficiency" ) )
++		{
++			g_bEfficiencyMode = true;
++		}
+ 		else if( !Q_stricmp( argv[i], "-loghash" ) )
+ 		{
+ 			g_bLogHashData = true;
+@@ -2823,6 +2837,8 @@ void PrintUsage( int argc, char **argv )
+ 		"  -final          : High quality processing. equivalent to -extrasky 16.\n"
+ 		"  -extrasky n     : trace N times as many rays for indirect light and sky ambient.\n"
+ 		"  -low            : Run as an idle-priority process.\n"
++		"  -efficiency     : Run in Windows Efficiency mode: efficient clocks instead of\n"
++		"                    boost clocks (slower, cooler).\n"
+ #ifdef MPI
+ 		"  -mpi            : Use VMPI to distribute computations.\n"
+ #endif
+@@ -2910,9 +2926,9 @@ void PrintUsage( int argc, char **argv )
  int RunVRAD( int argc, char **argv )
  {
  #if defined(_MSC_VER) && ( _MSC_VER >= 1310 )
@@ -864,7 +958,7 @@ index cb15683..daff20b 100644
  }
  
 diff --git a/src/utils/vvis/vvis.cpp b/src/utils/vvis/vvis.cpp
-index a544c76..f1b8422 100644
+index a544c76..a4f1838 100644
 --- a/src/utils/vvis/vvis.cpp
 +++ b/src/utils/vvis/vvis.cpp
 @@ -22,6 +22,7 @@
@@ -875,7 +969,35 @@ index a544c76..f1b8422 100644
  
  
  int			g_numportals;
-@@ -1088,7 +1089,7 @@ int RunVVis( int argc, char **argv )
+@@ -55,6 +56,7 @@ bool		g_bUseRadius = false;
+ double		g_VisRadius = 4096.0f * 4096.0f;
+ 
+ bool		g_bLowPriority = false;
++bool		g_bFullSpeed = false;	// Old Source compilers: no Efficiency mode (-fullspeed)
+ 
+ //=============================================================================
+ 
+@@ -959,6 +961,10 @@ int ParseCommandLine( int argc, char **argv )
+ 		{
+ 			g_bLowPriority = true;
+ 		}
++		else if( !Q_stricmp( argv[i], "-fullspeed" ) )
++		{
++			g_bFullSpeed = true;
++		}
+ 		else if ( !Q_stricmp( argv[i], "-FullMinidumps" ) )
+ 		{
+ 			EnableFullMinidumps( true );
+@@ -1028,6 +1034,8 @@ void PrintUsage( int argc, char **argv )
+ 		"  -mpi            : Use VMPI to distribute computations.\n"
+ #endif
+ 		"  -low            : Run as an idle-priority process.\n"
++		"  -fullspeed      : Let Windows boost the processor as high as it can (by default\n"
++		"                    vvis runs in Windows Efficiency mode, at efficient clocks).\n"
+ 		"                    env_fog_controller specifies one.\n"
+ 		"\n"
+ 		"  -vproject <directory> : Override the VPROJECT environment variable.\n"
+@@ -1088,7 +1096,7 @@ int RunVVis( int argc, char **argv )
  	double		start, end;
  
  
@@ -884,3 +1006,20 @@ index a544c76..f1b8422 100644
  
  	verbose = false;
  
+@@ -1137,6 +1145,16 @@ int RunVVis( int argc, char **argv )
+ 		SetLowPriority();
+ 	}
+ 
++	// Old Source compilers: vvis keeps every thread fully busy for a long time, so by
++	// default Windows runs it at efficient clocks instead of boost clocks
++	if ( !g_bFullSpeed )
++	{
++		if ( SetEfficiencyMode() )
++			Msg( "Efficiency mode: on (efficient clocks instead of boost clocks; -fullspeed turns it off)\n" );
++		else
++			Msg( "Efficiency mode: not available in this Windows (needs Windows 10 1709 or newer)\n" );
++	}
++
+ 	ThreadSetDefault ();
+ 
+ 	Msg ("reading %s\n", mapFile);

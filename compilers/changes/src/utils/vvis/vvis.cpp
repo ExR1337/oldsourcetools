@@ -56,6 +56,7 @@ bool		g_bUseRadius = false;
 double		g_VisRadius = 4096.0f * 4096.0f;
 
 bool		g_bLowPriority = false;
+bool		g_bFullSpeed = false;	// Old Source compilers: no Efficiency mode (-fullspeed)
 
 //=============================================================================
 
@@ -960,6 +961,10 @@ int ParseCommandLine( int argc, char **argv )
 		{
 			g_bLowPriority = true;
 		}
+		else if( !Q_stricmp( argv[i], "-fullspeed" ) )
+		{
+			g_bFullSpeed = true;
+		}
 		else if ( !Q_stricmp( argv[i], "-FullMinidumps" ) )
 		{
 			EnableFullMinidumps( true );
@@ -1029,6 +1034,8 @@ void PrintUsage( int argc, char **argv )
 		"  -mpi            : Use VMPI to distribute computations.\n"
 #endif
 		"  -low            : Run as an idle-priority process.\n"
+		"  -fullspeed      : Let Windows boost the processor as high as it can (by default\n"
+		"                    vvis runs in Windows Efficiency mode, at efficient clocks).\n"
 		"                    env_fog_controller specifies one.\n"
 		"\n"
 		"  -vproject <directory> : Override the VPROJECT environment variable.\n"
@@ -1136,6 +1143,16 @@ int RunVVis( int argc, char **argv )
 	if( g_bLowPriority )
 	{
 		SetLowPriority();
+	}
+
+	// Old Source compilers: vvis keeps every thread fully busy for a long time, so by
+	// default Windows runs it at efficient clocks instead of boost clocks
+	if ( !g_bFullSpeed )
+	{
+		if ( SetEfficiencyMode() )
+			Msg( "Efficiency mode: on (efficient clocks instead of boost clocks; -fullspeed turns it off)\n" );
+		else
+			Msg( "Efficiency mode: not available in this Windows (needs Windows 10 1709 or newer)\n" );
 	}
 
 	ThreadSetDefault ();
