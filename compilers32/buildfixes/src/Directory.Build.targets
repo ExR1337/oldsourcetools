@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Old Source compilers (32-bit): build settings for Visual Studio 2022. MSBuild reads this file
+  for every project under src, after the project's own settings.
+
+  - legacy_stdio_definitions.lib: Valve's prebuilt libraries (tier2, vtf, bitmap, vmpi) were
+    built with Visual Studio 2013 and call printf, sprintf, sscanf ... as functions; the newer
+    C runtime only has them inline unless this library is linked.
+  - /LARGEADDRESSAWARE: the 32-bit compilers can use 4 GB of memory on 64-bit Windows instead
+    of 2 GB (big maps).
+-->
+<Project>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>%(AdditionalDependencies);legacy_stdio_definitions.lib</AdditionalDependencies>
+      <LargeAddressAware Condition="'$(ConfigurationType)' == 'Application'">true</LargeAddressAware>
+    </Link>
+  </ItemDefinitionGroup>
+</Project>

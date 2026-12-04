@@ -1,0 +1,125 @@
+# Builds Valve's 32-bit vbsp, vvis and vrad from the Source SDK 2013 Singleplayer code (the code
+# Source SDK Base 2013 Singleplayer runs) with the changes in compilers32/changes, which make
+# them write maps in the Old Source format, and the Visual Studio 2022 build fixes in
+# compilers32/buildfixes. The result is the "OldSourceCompilers32" artifact of the run, and the
+# compilers32-build branch (the five files, INSTALL.txt and the build logs) after every run.
+name: Build Old Source compilers (32-bit)
+
+on:
+  push:
+    paths:
+      - "compilers32/**"
+      - ".github/workflows/build-compilers32.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      SDK_COMMIT: 77567eb4bce8d7b6b7f73e929fcde3a331c0216e
+    steps:
+      - name: Get this repository
+        uses: actions/checkout@v4
+
+      - name: Get Valve's code (the singleplayer branch the changes are made for)
+        shell: pwsh
+        run: |
+          git clone -q --filter=blob:none --no-checkout https://github.com/ValveSoftware/source-sdk-2013 sdk
+          if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+          cd sdk
+          git sparse-checkout set src
+          git checkout -q $env:SDK_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw "checkout failed" }
+          if (!(Test-Path src\devtools\bin\vpc.exe)) { throw "no vpc.exe in Valve's code" }
+          if (!(Test-Path src\lib\public\tier0.lib)) { throw "no 32-bit libraries in Valve's code" }
+
+      - name: Put in the Old Source changes and the build fixes
+        shell: pwsh
+        run: |
+          foreach ($set in 'changes', 'buildfixes') {
+            $base = (Resolve-Path "compilers32\$set").Path
+            Get-ChildItem $base -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring($base.Length + 1)
+              $dst = Join-Path sdk $rel
+              if (!(Test-Path $dst) -and $_.Name -ne 'oldsourceformat.h' -and $_.Name -ne 'Directory.Build.targets') { throw "Valve's code has no $rel" }
+              Copy-Item $_.FullName $dst -Force
+              Write-Host "$set`: $rel"
+            }
+          }
+
+      - name: Make the projects (Valve's VPC)
+        shell: pwsh
+        working-directory: sdk/src
+        run: |
+          .\devtools\bin\vpc.exe /hl2 /2013 +tier1 +mathlib +raytrace +fgdlib +vbsp +vvis_dll +vvis_launcher +vrad_dll +vrad_launcher /mksln oldsource_compilers32.sln | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\vpc_log.txt"
+          if (!(Test-Path oldsource_compilers32.sln)) { throw "VPC made no solution" }
+
+      - name: Build
+        shell: pwsh
+        working-directory: sdk/src
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw "no Visual Studio with the C++ tools on this machine" }
+          Write-Host "Visual Studio: $vs"
+          $msbuild = Join-Path $vs 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          $toolsets = @(Get-ChildItem "$vs\MSBuild\Microsoft\VC\*\Platforms\Win32\PlatformToolsets\*" -Directory | ForEach-Object Name)
+          Write-Host "Toolsets: $($toolsets -join ', ')"
+          if ($toolsets -notcontains 'v143') { throw "no v143 toolset" }
+          New-Item -ItemType Directory -Force ..\game\bin | Out-Null
+          "Visual Studio: $vs" | Out-File -Encoding utf8 "$env:GITHUB_WORKSPACE\environment.txt"
+          "Toolsets: $($toolsets -join ', ')" | Out-File -Append -Encoding utf8 "$env:GITHUB_WORKSPACE\environment.txt"
+          & $msbuild oldsource_compilers32.sln /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /m /nr:false /nologo /v:minimal /fl "/flp:logfile=$env:GITHUB_WORKSPACE\build_log.txt;verbosity=normal"
+          if ($LASTEXITCODE -ne 0) { throw "the build failed" }
+
+      - name: Collect and check the compilers
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force OldSourceCompilers32
+          foreach ($f in 'vbsp.exe', 'vvis.exe', 'vvis_dll.dll', 'vrad.exe', 'vrad_dll.dll') {
+            $p = "sdk\game\bin\$f"
+            if (!(Test-Path $p)) { throw "$f wasn't built" }
+            Copy-Item $p $out
+            # 32-bit (machine 0x14c); the programs large address aware (characteristics 0x20)
+            $b = [IO.File]::ReadAllBytes($p)
+            $pe = [BitConverter]::ToInt32($b, 0x3c)
+            $machine = [BitConverter]::ToUInt16($b, $pe + 4)
+            $chars = [BitConverter]::ToUInt16($b, $pe + 22)
+            if ($machine -ne 0x14c) { throw "$f isn't 32-bit (machine $machine)" }
+            if ($f.EndsWith('.exe') -and -not ($chars -band 0x20)) { throw "$f isn't large address aware" }
+            Write-Host ("{0}: 32-bit, characteristics 0x{1:x}" -f $f, $chars)
+          }
+          Copy-Item compilers32\INSTALL.txt, compilers32\LICENSE, compilers32\thirdpartylegalnotices.txt $out
+          $b = [IO.File]::ReadAllBytes("$out\vbsp.exe")
+          if (-not ([Text.Encoding]::ASCII.GetString($b).Contains("Old Source format"))) { throw "vbsp.exe has no Old Source banner" }
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Upload the compilers
+        uses: actions/upload-artifact@v4
+        with:
+          name: OldSourceCompilers32
+          path: OldSourceCompilers32
+
+      - name: Put the results on the compilers32-build branch
+        if: always()
+        shell: pwsh
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $pub = Join-Path $env:RUNNER_TEMP "compilers32-build"
+          New-Item -ItemType Directory -Force $pub | Out-Null
+          if (Test-Path OldSourceCompilers32) { Copy-Item OldSourceCompilers32\* $pub }
+          foreach ($f in 'build_log.txt', 'vpc_log.txt', 'environment.txt') { if (Test-Path $f) { Copy-Item $f $pub } }
+          "Built from $env:GITHUB_SHA by run $env:GITHUB_RUN_ID (Valve's code $env:SDK_COMMIT)" | Out-File -Encoding utf8 "$pub\built_from.txt"
+          cd $pub
+          git init -q
+          git checkout -q -b compilers32-build
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Old Source compilers (32-bit) built by run $env:GITHUB_RUN_ID"
+          git push -q -f "https://x-access-token:$env:TOKEN@github.com/$env:GITHUB_REPOSITORY.git" compilers32-build
+          if ($LASTEXITCODE -ne 0) { throw "push failed" }
