@@ -55,6 +55,14 @@ jobs:
         shell: pwsh
         working-directory: sdk/src
         run: |
+          # Valve's 2014 VPC looks up the C++ project type of Visual Studio 2010-2013 in the
+          # registry to write the solution; a machine with only Visual Studio 2022 has none
+          foreach ($ver in '10.0', '11.0', '12.0') {
+            foreach ($view in '/reg:32', '/reg:64') {
+              reg add "HKLM\SOFTWARE\Microsoft\VisualStudio\$ver\Projects\{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}" /v DefaultProjectExtension /t REG_SZ /d vcxproj /f $view | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "reg add failed" }
+            }
+          }
           .\devtools\bin\vpc.exe /hl2 /2013 +tier1 +mathlib +raytrace +fgdlib +vbsp +vvis_dll +vvis_launcher +vrad_dll +vrad_launcher /mksln oldsource_compilers32.sln | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\vpc_log.txt"
           if (!(Test-Path oldsource_compilers32.sln)) { throw "VPC made no solution" }
 
