@@ -80,8 +80,19 @@ jobs:
           New-Item -ItemType Directory -Force ..\game\bin | Out-Null
           "Visual Studio: $vs" | Out-File -Encoding utf8 "$env:GITHUB_WORKSPACE\environment.txt"
           "Toolsets: $($toolsets -join ', ')" | Out-File -Append -Encoding utf8 "$env:GITHUB_WORKSPACE\environment.txt"
-          & $msbuild oldsource_compilers32.sln /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /m /nr:false /nologo /v:minimal /fl "/flp:logfile=$env:GITHUB_WORKSPACE\build_log.txt;verbosity=normal"
-          if ($LASTEXITCODE -ne 0) { throw "the build failed" }
+          # the projects one by one, libraries first (the 2014 VPC's solution has no
+          # configurations for newer MSBuild to pick)
+          $projects = 'tier1\tier1.vcxproj', 'mathlib\mathlib.vcxproj', 'raytrace\raytrace.vcxproj', 'fgdlib\fgdlib.vcxproj',
+            'utils\vbsp\vbsp.vcxproj', 'utils\vvis\vvis_dll.vcxproj', 'utils\vvis_launcher\vvis_launcher.vcxproj',
+            'utils\vrad\vrad_dll.vcxproj', 'utils\vrad_launcher\vrad_launcher.vcxproj'
+          $failed = @()
+          foreach ($proj in $projects) {
+            if (!(Test-Path $proj)) { throw "VPC made no $proj" }
+            Write-Host "=== $proj"
+            & $msbuild $proj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /m /nr:false /nologo /v:minimal /fl "/flp:logfile=$env:GITHUB_WORKSPACE\build_log.txt;verbosity=normal;append"
+            if ($LASTEXITCODE -ne 0) { $failed += $proj }
+          }
+          if ($failed.Count) { throw "the build failed: $($failed -join ', ')" }
 
       - name: Collect and check the compilers
         shell: pwsh
