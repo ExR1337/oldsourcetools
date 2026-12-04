@@ -8,7 +8,7 @@ These are the 32-bit counterpart of `../compilers` (the 64-bit compilers from th
 - `buildfixes/src/...` – what the 2013 code needs to build with Visual Studio 2022:
   - `public/tier0/memoverride.cpp` – Valve's own newer version (from the 2025 SDK code), written for the newer C runtime
   - `vpc_scripts/source_exe_win_win32_base.vpc`, `source_dll_win32_base.vpc` – without `pointeroverride.asm` (it only stood in for EncodePointer/DecodePointer on Windows XP SP1, and its build step calls `ml.exe` from where Visual Studio 2013 kept it)
-  - `Directory.Build.targets` – links `legacy_stdio_definitions.lib` (Valve's prebuilt libraries call printf and friends as functions) and makes the programs large address aware (4 GB of memory)
+  - `Directory.Build.targets` – links `legacy_stdio_definitions.lib` (Valve's prebuilt libraries call printf and friends as functions), makes the programs large address aware (4 GB of memory), and switches off only the warnings Visual Studio 2015 and newer added (Valve's projects treat warnings as errors; every other warning still stops the build)
 - `oldsource_compilers32.patch` – all of it as one patch against Valve's code
 - `../.github/workflows/build-compilers32.yml` – GitHub builds the compilers on Windows whenever these files change (or by hand: Actions > Build Old Source compilers (32-bit) > Run workflow); the result is the **OldSourceCompilers32** artifact of the run and the **compilers32-build** branch (the five files, INSTALL.txt and the build logs)
 - `INSTALL.txt` – where the five built files go

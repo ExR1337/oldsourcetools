@@ -8,9 +8,18 @@
     C runtime only has them inline unless this library is linked.
   - /LARGEADDRESSAWARE: the 32-bit compilers can use 4 GB of memory on 64-bit Windows instead
     of 2 GB (big maps).
+  - Valve's projects treat warnings as errors (/W4 /WX), and Visual Studio 2015 and newer warn
+    about things Visual Studio 2013 didn't. Only those newer warnings are switched off, so
+    every other warning still stops the build: 4456, 4457, 4458, 4459 (a name hides another
+    one), 4838 (narrowing conversion in an initializer: Valve's SSE bit-pattern constants),
+    5205 (delete of an abstract class with a non-virtual destructor, in the ScratchPad debug
+    drawing), 4722 (a destructor that never returns: snappy's crash logger).
 -->
 <Project>
   <ItemDefinitionGroup>
+    <ClCompile>
+      <DisableSpecificWarnings>%(DisableSpecificWarnings);4456;4457;4458;4459;4838;5205;4722</DisableSpecificWarnings>
+    </ClCompile>
     <Link>
       <AdditionalDependencies>%(AdditionalDependencies);legacy_stdio_definitions.lib</AdditionalDependencies>
       <LargeAddressAware Condition="'$(ConfigurationType)' == 'Application'">true</LargeAddressAware>
