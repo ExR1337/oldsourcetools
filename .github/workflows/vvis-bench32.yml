@@ -1,0 +1,100 @@
+# Compares the faster vvis flow (compilers32/changes/src/utils/vvis/flow.cpp) with Valve's
+# flow.cpp, both built with the compiler and settings Valve's projects use for vvis (32-bit,
+# /O2 /arch:SSE /fp:fast), on the portal files of public Source maps: every portal's
+# visibility must be the same bit for bit (one thread, so both see the same finished portals).
+name: Compare vvis flow (32-bit)
+
+on:
+  push:
+    paths:
+      - "compilers32/vvisbench/**"
+      - "compilers32/changes/src/utils/vvis/flow.cpp"
+      - ".github/workflows/vvis-bench32.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      SDK_COMMIT: 77567eb4bce8d7b6b7f73e929fcde3a331c0216e
+    steps:
+      - name: Get this repository
+        uses: actions/checkout@v4
+
+      - name: Get Valve's flow.cpp
+        shell: pwsh
+        run: |
+          git clone -q --filter=blob:none --no-checkout https://github.com/ValveSoftware/source-sdk-2013 sdk
+          if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+          cd sdk
+          git sparse-checkout set --no-cone /src/utils/vvis/flow.cpp
+          git checkout -q $env:SDK_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw "checkout failed" }
+          Copy-Item src\utils\vvis\flow.cpp ..\compilers32\vvisbench\flow_orig.cpp
+          Copy-Item ..\compilers32\changes\src\utils\vvis\flow.cpp ..\compilers32\vvisbench\flow_new.cpp
+
+      - name: Get portal files of public Source maps
+        shell: pwsh
+        working-directory: compilers32/vvisbench
+        run: |
+          New-Item -ItemType Directory -Force prt | Out-Null
+          function Get-Prt($repo, $pattern) {
+            $d = "src_" + ($repo -replace '/', '_')
+            git clone -q --depth 1 --filter=blob:none --no-checkout "https://github.com/$repo.git" $d
+            if ($LASTEXITCODE -ne 0) { throw "clone of $repo failed" }
+            Push-Location $d
+            git sparse-checkout set --no-cone $pattern
+            git checkout -q
+            Pop-Location
+            Get-ChildItem $d -Recurse -Filter *.prt | Copy-Item -Destination prt
+          }
+          Get-Prt 'ChargingTurnip/Fortress_Obscura' '/maps/*.prt'
+          Get-Prt 'Xenthio/RealCSM' '/maps/gm_construct_csm.prt'
+          Get-Prt 'AeroAndZero/gokuldham-csgo' '/gokuldham.prt'
+          Get-ChildItem prt | Format-Table Name, Length
+
+      - name: Build (Valve's settings for vvis)
+        shell: cmd
+        working-directory: compilers32/vvisbench
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
+          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x86 || exit /b 1
+          cl /nologo /c /O2 /Ob2 /Oi /Ot /Oy- /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /EHsc /D WIN32 /D _WIN32 /D NDEBUG /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /FAs /Faharness.asm harness.cpp || exit /b 1
+          link /nologo /LARGEADDRESSAWARE /OUT:visbench.exe harness.obj || exit /b 1
+          dumpbin /headers visbench.exe | findstr /c:"machine"
+
+      - name: How the compiler does Valve's float math (ClipToSeperators)
+        shell: pwsh
+        working-directory: compilers32/vvisbench
+        run: |
+          $lines = Get-Content harness.asm
+          $start = ($lines | Select-String -Pattern 'ClipToSeperators@orig@@.*PROC' | Select-Object -First 1).LineNumber
+          if (!$start) { throw "no ClipToSeperators in the listing" }
+          $lines[($start - 1)..($start + 260)] | ForEach-Object { $_ }
+          $x87 = @($lines | Select-String -Pattern '^\s+f(ld|st|mul|add|sub|div|sqrt|comp|ucom)').Count
+          $sse = @($lines | Select-String -Pattern '^\s+(mov|mul|add|sub|div|sqrt|comi|ucomi)ss').Count
+          Write-Host "Whole listing: $x87 x87 instructions, $sse SSE scalar instructions"
+
+      - name: Compare on the maps (one thread each, four maps at a time)
+        shell: pwsh
+        working-directory: compilers32/vvisbench
+        run: |
+          $maps = Get-ChildItem prt -Filter *.prt | Where-Object { $_.Length -gt 50000 -and $_.Length -lt 700000 } | Sort-Object Length
+          $procs = @()
+          foreach ($m in $maps) {
+            while (@($procs | Where-Object { -not $_.HasExited }).Count -ge 4) { Start-Sleep -Milliseconds 300 }
+            $procs += Start-Process -FilePath .\visbench.exe -ArgumentList "prt\$($m.Name) 1 both" -RedirectStandardOutput "out_$($m.BaseName).txt" -RedirectStandardError "err_$($m.BaseName).txt" -NoNewWindow -PassThru
+          }
+          $procs | Wait-Process
+          $bad = 0
+          foreach ($m in $maps) {
+            Get-Content "out_$($m.BaseName).txt", "err_$($m.BaseName).txt"
+            if (!(Select-String -Path "out_$($m.BaseName).txt" -Pattern 'RESULT: IDENTICAL' -Quiet)) { $bad++; Write-Host "::error::$($m.Name) differs" }
+            Write-Host ""
+          }
+          Write-Host "$($maps.Count) maps, $bad differ"
+          if ($bad) { exit 1 }
