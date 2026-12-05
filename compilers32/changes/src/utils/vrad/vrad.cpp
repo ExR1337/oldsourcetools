@@ -2244,7 +2244,12 @@ bool RadWorld_Go()
 		// blend bounced light into direct light and save
 		VMPI_SetCurrentStage( "FinalLightFace" );
 		if ( !g_bUseMPI || g_bMPIMaster )
+		{
 			RunThreadsOnIndividual (numfaces, true, FinalLightFace);
+
+			// Old Source compilers: no lighting line where displacements meet brush faces
+			BlendDisplacementSeams();
+		}
 		
 		// Distribute the lighting data to workers.
 		VMPI_DistributeLightData();
@@ -2587,6 +2592,11 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
 		else if ( !Q_stricmp( argv[i], "-nossprops" ) )
 		{
 			g_bDisablePropSelfShadowing = true;
+		}
+		else if ( !Q_stricmp( argv[i], "-noseamblend" ) )
+		{
+			// Old Source compilers: no blending where displacements meet brush faces
+			g_bNoSeamBlend = true;
 		}
 		else if ( !Q_stricmp( argv[i], "-oldproplighting" ) )
 		{
@@ -3060,6 +3070,7 @@ void PrintUsage( int argc, char **argv )
 		"  -textureshadows : Allows texture alpha channels to block light - rays intersecting alpha surfaces will sample the texture\n"
 		"  -noskyboxrecurse : Turn off recursion into 3d skybox (skybox shadows on world)\n"
 		"  -nossprops      : Globally disable self-shadowing on static props\n"
+		"  -noseamblend    : Don't blend the lightmaps where displacements meet brush faces.\n"
 		"  -oldproplighting: Static prop vertex lighting as Valve's vrad does it (each vertex\n"
 		"                    lit at the vertex alone, black where it is sunk into displacements\n"
 		"                    or other props).\n"

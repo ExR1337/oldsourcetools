@@ -896,3 +896,325 @@ void FinalLightFace( int iThread, int facenum )
 		}
 	}
 }
+
+
+//-----------------------------------------------------------------------------
+// Old Source compilers: displacement / brush lighting seams
+//
+// Where a displacement meets a brush face side by side in nearly the same plane (terrain
+// running into a flat floor or path), the two are lit separately: different luxel grids,
+// different bounce patches, and the displacement's bounced light is gathered over a wider
+// area. That leaves a visible line along the edge. Here the luxels of both, within one and a
+// half luxels of the edge they share, are blended towards each other's colour: half way at the
+// edge, fading out away from it. Only where both are flat there: the displacement's edge isn't
+// raised or lowered off the brush face's plane and the surfaces face the same way (a
+// displacement meeting a wall is a corner, not a seam). Light style 0; bump mapped lightmaps
+// keep their directions (all four scaled alike). -noseamblend turns it off.
+//-----------------------------------------------------------------------------
+bool g_bNoSeamBlend = false;
+
+struct seamFace_t
+{
+	int		face;
+	int		styleIndex;			// the lightmap of style 0
+	int		bumpCount;			// lightmaps per style
+	Vector	normal;
+	float	dist;
+	Vector	mins, maxs;
+	float	luxelSize;			// world units per luxel
+	CUtlVector<Vector>	points;	// the face's polygon (a displacement's base face)
+};
+
+struct seamAccum_t
+{
+	CUtlVector<Vector>	color;	// the partners' colours, weighted
+	CUtlVector<float>	weight;
+};
+
+static bool MakeSeamFace( int facenum, seamFace_t &sf )
+{
+	dface_t *f = &g_pFaces[facenum];
+	if ( f->lightofs == -1 || f->texinfo < 0 )
+		return false;
+	texinfo_t *tx = &texinfo[f->texinfo];
+	if ( tx->flags & ( SURF_NOLIGHT | SURF_SKY | SURF_NODRAW ) )
+		return false;
+	facelight_t *fl = &facelight[facenum];
+	if ( !fl->luxel || fl->numluxels <= 0 )
+		return false;
+
+	sf.styleIndex = -1;
+	for ( int k = 0; k < MAXLIGHTMAPS && f->styles[k] != 255; k++ )
+	{
+		if ( f->styles[k] == 0 )
+		{
+			sf.styleIndex = k;
+			break;
+		}
+	}
+	if ( sf.styleIndex < 0 )
+		return false;
+
+	sf.face = facenum;
+	sf.bumpCount = ( tx->flags & SURF_BUMPLIGHT ) ? NUM_BUMP_VECTS + 1 : 1;
+	sf.normal = dplanes[f->planenum].normal;
+	sf.dist = dplanes[f->planenum].dist;
+	Vector s( tx->lightmapVecsLuxelsPerWorldUnits[0][0], tx->lightmapVecsLuxelsPerWorldUnits[0][1], tx->lightmapVecsLuxelsPerWorldUnits[0][2] );
+	float luxelsPerUnit = s.Length();
+	sf.luxelSize = ( luxelsPerUnit > 0.0001f ) ? 1.0f / luxelsPerUnit : 16.0f;
+
+	sf.points.RemoveAll();
+	ClearBounds( sf.mins, sf.maxs );
+	for ( int j = 0; j < f->numedges; j++ )
+	{
+		int surfEdge = dsurfedges[f->firstedge + j];
+		unsigned short v = ( surfEdge < 0 ) ? dedges[-surfEdge].v[1] : dedges[surfEdge].v[0];
+		sf.points.AddToTail( dvertexes[v].point );
+		AddPointToBounds( dvertexes[v].point, sf.mins, sf.maxs );
+	}
+	// the luxels too (a displacement's surface rises off its base face)
+	for ( int i = 0; i < fl->numluxels; i++ )
+	{
+		AddPointToBounds( fl->luxel[i], sf.mins, sf.maxs );
+	}
+	return sf.points.Count() >= 3;
+}
+
+// the part [*pA, *pB] that edges a0-a1 and b0-b1 share (on one line, within tolerance)
+static bool SharedSegment( const Vector &a0, const Vector &a1, const Vector &b0, const Vector &b1, Vector *pA, Vector *pB )
+{
+	Vector dir = a1 - a0;
+	float len = VectorNormalize( dir );
+	if ( len < 1.0f )
+		return false;
+	// b's ends on a's line
+	for ( int k = 0; k < 2; k++ )
+	{
+		const Vector &p = k ? b1 : b0;
+		Vector d = p - a0;
+		Vector off = d - dir * DotProduct( d, dir );
+		if ( off.Length() > 0.5f )
+			return false;
+	}
+	float t0 = DotProduct( b0 - a0, dir );
+	float t1 = DotProduct( b1 - a0, dir );
+	float lo = MAX( 0.0f, MIN( t0, t1 ) );
+	float hi = MIN( len, MAX( t0, t1 ) );
+	if ( hi - lo < 1.0f )
+		return false;
+	*pA = a0 + dir * lo;
+	*pB = a0 + dir * hi;
+	return true;
+}
+
+static float DistanceToSegment( const Vector &p, const Vector &a, const Vector &b )
+{
+	Vector ab = b - a;
+	float len2 = ab.LengthSqr();
+	float t = ( len2 > 0.0f ) ? DotProduct( p - a, ab ) / len2 : 0.0f;
+	t = clamp( t, 0.0f, 1.0f );
+	return ( p - ( a + ab * t ) ).Length();
+}
+
+static ColorRGBExp32 *SeamLuxel( const seamFace_t &sf, int bump, int luxel )
+{
+	dface_t *f = &g_pFaces[sf.face];
+	int numluxels = facelight[sf.face].numluxels;
+	return (ColorRGBExp32 *)&( *pdlightdata )[f->lightofs + ( sf.styleIndex * sf.bumpCount + bump ) * numluxels * 4 + luxel * 4];
+}
+
+// the luxels of "from" near the edge a-b take the colour of the nearest luxel of "to"
+static void PairSeamLuxels( const seamFace_t &from, const seamFace_t &to, const Vector &a, const Vector &b,
+	float radius, const seamFace_t &flatFace, seamAccum_t *pAccum )
+{
+	facelight_t *flFrom = &facelight[from.face];
+	facelight_t *flTo = &facelight[to.face];
+
+	// the luxels of "to" near the edge
+	CUtlVector<int> toLuxels;
+	for ( int i = 0; i < flTo->numluxels; i++ )
+	{
+		if ( DistanceToSegment( flTo->luxel[i], a, b ) <= radius * 2.0f )
+			toLuxels.AddToTail( i );
+	}
+	if ( !toLuxels.Count() )
+		return;
+
+	for ( int i = 0; i < flFrom->numluxels; i++ )
+	{
+		const Vector &p = flFrom->luxel[i];
+		float d = DistanceToSegment( p, a, b );
+		if ( d > radius )
+			continue;
+		// flat there: on the brush face's plane, facing the same way
+		if ( fabs( DotProduct( p, flatFace.normal ) - flatFace.dist ) > 2.0f )
+			continue;
+		if ( flFrom->luxelNormals && DotProduct( flFrom->luxelNormals[i], flatFace.normal ) < 0.9f )
+			continue;
+
+		int best = -1;
+		float bestDist = FLT_MAX;
+		for ( int n = 0; n < toLuxels.Count(); n++ )
+		{
+			int j = toLuxels[n];
+			if ( fabs( DotProduct( flTo->luxel[j], flatFace.normal ) - flatFace.dist ) > 2.0f )
+				continue;
+			if ( flTo->luxelNormals && DotProduct( flTo->luxelNormals[j], flatFace.normal ) < 0.9f )
+				continue;
+			float dist = ( flTo->luxel[j] - p ).LengthSqr();
+			if ( dist < bestDist )
+			{
+				bestDist = dist;
+				best = j;
+			}
+		}
+		if ( best < 0 || bestDist > 4.0f * radius * radius )
+			continue;
+
+		Vector partner;
+		ColorRGBExp32ToVector( *SeamLuxel( to, 0, best ), partner );
+		float w = 0.5f * ( 1.0f - d / radius );
+		pAccum->color[i] += partner * w;
+		pAccum->weight[i] += w;
+	}
+}
+
+void BlendDisplacementSeams()
+{
+	if ( g_bNoSeamBlend || !pdlightdata )
+		return;
+
+	CUtlVector<seamFace_t *> disps, brushes;
+	for ( int i = 0; i < numfaces; i++ )
+	{
+		seamFace_t *sf = new seamFace_t;
+		if ( !MakeSeamFace( i, *sf ) )
+		{
+			delete sf;
+			continue;
+		}
+		if ( g_pFaces[i].dispinfo != -1 )
+			disps.AddToTail( sf );
+		else
+			brushes.AddToTail( sf );
+	}
+
+	CUtlVector<seamAccum_t *> accum;
+	accum.SetCount( numfaces );
+	for ( int i = 0; i < numfaces; i++ )
+	{
+		accum[i] = NULL;
+	}
+
+	int numSeams = 0;
+	for ( int d = 0; d < disps.Count(); d++ )
+	{
+		seamFace_t &D = *disps[d];
+		for ( int b = 0; b < brushes.Count(); b++ )
+		{
+			seamFace_t &B = *brushes[b];
+			if ( DotProduct( D.normal, B.normal ) < 0.9f )
+				continue;
+			bool bOverlap = true;
+			for ( int k = 0; k < 3; k++ )
+			{
+				if ( D.mins[k] > B.maxs[k] + 2.0f || D.maxs[k] < B.mins[k] - 2.0f )
+					bOverlap = false;
+			}
+			if ( !bOverlap )
+				continue;
+
+			float radius = 1.5f * MAX( D.luxelSize, B.luxelSize );
+			for ( int i = 0; i < D.points.Count(); i++ )
+			{
+				const Vector &d0 = D.points[i];
+				const Vector &d1 = D.points[( i + 1 ) % D.points.Count()];
+				for ( int j = 0; j < B.points.Count(); j++ )
+				{
+					const Vector &b0 = B.points[j];
+					const Vector &b1 = B.points[( j + 1 ) % B.points.Count()];
+					Vector a, z;
+					if ( !SharedSegment( d0, d1, b0, b1, &a, &z ) )
+						continue;
+					// the edge must lie in the brush face's plane
+					if ( fabs( DotProduct( a, B.normal ) - B.dist ) > 1.0f || fabs( DotProduct( z, B.normal ) - B.dist ) > 1.0f )
+						continue;
+
+					for ( int pass = 0; pass < 2; pass++ )
+					{
+						seamFace_t &from = pass ? B : D;
+						seamFace_t &to = pass ? D : B;
+						seamAccum_t *&pAccum = accum[from.face];
+						if ( !pAccum )
+						{
+							pAccum = new seamAccum_t;
+							int n = facelight[from.face].numluxels;
+							pAccum->color.SetCount( n );
+							pAccum->weight.SetCount( n );
+							for ( int l = 0; l < n; l++ )
+							{
+								pAccum->color[l].Init();
+								pAccum->weight[l] = 0.0f;
+							}
+						}
+						PairSeamLuxels( from, to, a, z, radius, B, pAccum );
+					}
+					++numSeams;
+				}
+			}
+		}
+	}
+
+	// the blend, from the colours all the pairs were made with
+	int numLuxels = 0;
+	CUtlVector<seamFace_t *> all;
+	all.AddVectorToTail( disps );
+	all.AddVectorToTail( brushes );
+	for ( int n = 0; n < all.Count(); n++ )
+	{
+		seamFace_t &sf = *all[n];
+		seamAccum_t *pAccum = accum[sf.face];
+		if ( !pAccum )
+			continue;
+		int numluxels = facelight[sf.face].numluxels;
+		for ( int i = 0; i < numluxels; i++ )
+		{
+			float w = pAccum->weight[i];
+			if ( w <= 0.0f )
+				continue;
+			Vector partner = pAccum->color[i] * ( 1.0f / w );
+			if ( w > 0.5f )
+				w = 0.5f;
+
+			Vector own;
+			ColorRGBExp32ToVector( *SeamLuxel( sf, 0, i ), own );
+			Vector blended = own * ( 1.0f - w ) + partner * w;
+			VectorToColorRGBExp32( blended, *SeamLuxel( sf, 0, i ) );
+
+			// a bumped lightmap's other lightmaps change by as much
+			for ( int bump = 1; bump < sf.bumpCount; bump++ )
+			{
+				Vector c;
+				ColorRGBExp32ToVector( *SeamLuxel( sf, bump, i ), c );
+				for ( int k = 0; k < 3; k++ )
+				{
+					if ( own[k] > 0.0001f )
+						c[k] *= blended[k] / own[k];
+					else
+						c[k] = blended[k];
+				}
+				VectorToColorRGBExp32( c, *SeamLuxel( sf, bump, i ) );
+			}
+			++numLuxels;
+		}
+	}
+
+	if ( numSeams )
+	{
+		Msg( "Displacement seams: %d edges shared with brush faces, %d luxels blended\n", numSeams, numLuxels );
+	}
+
+	accum.PurgeAndDeleteElements();
+	disps.PurgeAndDeleteElements();
+	brushes.PurgeAndDeleteElements();
+}

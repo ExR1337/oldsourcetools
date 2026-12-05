@@ -344,6 +344,10 @@ inline unsigned short RayTraceFrontFlag( const Vector &v0, const Vector &v1, con
 int BrushShadowTexture( const char *pMaterialPath );
 int AddBrushShadowMaterial( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 );
 
+// Old Source compilers: blends the lightmaps where displacements meet brush faces (radial.cpp)
+extern bool g_bNoSeamBlend;
+void BlendDisplacementSeams();
+
 // ComputeIndirectLightingAtPoint with a number of directions of its own
 void ComputeIndirectLightingAtPointSamples( Vector &position, Vector &normal, Vector &outColor,
 	int iThread, int nSamples, bool bIgnoreNormals );
