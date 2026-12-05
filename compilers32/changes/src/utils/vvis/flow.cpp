@@ -10,6 +10,9 @@
 #include <emmintrin.h>
 #if defined( _MSC_VER )
 #include <intrin.h>
+#define FLOW_NOINLINE __declspec( noinline )
+#else
+#define FLOW_NOINLINE __attribute__( ( noinline ) )
 #endif
 
 int g_TraceClusterStart = -1;
@@ -537,6 +540,39 @@ static winding_t *ClipToCachedSeperators (sepcache_t *cache, winding_t *source, 
 }
 
 
+// The caches live outside the recursion's stack frames, so a flow can go exactly as deep as
+// in Valve's vvis before running out of thread stack: one pair of caches per depth, per thread,
+// made when first needed and kept for the whole run.
+#define MAX_SEP_LEVELS		2048
+#define MAX_FLOW_THREADS	64
+
+struct sepstore_t
+{
+	sepcache_t	*levels[MAX_SEP_LEVELS];
+};
+
+static sepstore_t *s_sepStores[MAX_FLOW_THREADS];
+
+static sepstore_t *GetSeperatorStore (int iThread)
+{
+	if (iThread < 0 || iThread >= MAX_FLOW_THREADS)
+		return NULL;
+	if (!s_sepStores[iThread])
+		s_sepStores[iThread] = (sepstore_t *)calloc (1, sizeof(sepstore_t));
+	return s_sepStores[iThread];
+}
+
+// the two caches of a depth; NULL: no caching there
+static sepcache_t *GetSeperatorCaches (sepstore_t *store, int depth)
+{
+	if (!store || depth >= MAX_SEP_LEVELS)
+		return NULL;
+	if (!store->levels[depth])
+		store->levels[depth] = (sepcache_t *)malloc (2 * sizeof(sepcache_t));
+	return store->levels[depth];
+}
+
+
 //-----------------------------------------------------------------------------
 // Old Source compilers: the "might see" bits, 16 bytes at a time and only where they can be
 // set
@@ -561,7 +597,7 @@ static void BitRange (const byte *bits, int numwords, int *pLo, int *pHi)
 
 // might = prev & test over the words [lo, hi); the range of might's set words comes back in
 // *pLo, *pHi; returns whether might has a bit vis hasn't
-static bool MightSee (const byte *prev, const byte *test, const byte *vis, byte *might, int lo, int hi, int *pLo, int *pHi)
+static FLOW_NOINLINE bool MightSee (const byte *prev, const byte *test, const byte *vis, byte *might, int lo, int hi, int *pLo, int *pHi)
 {
 	const __m128i zero = _mm_setzero_si128();
 	__m128i more = zero;
@@ -649,7 +685,7 @@ volatile long g_nBenchGivenFlows = 0;
 #define PORTAL_IS_DONE( p )	( (p)->status == stat_done )
 #endif
 
-void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, int prevLo, int prevHi);
+void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, int prevLo, int prevHi, sepstore_t *store, int depth);
 
 // called before the portals are handed out to the threads
 void PortalFlowSetup (int count)
@@ -681,8 +717,9 @@ static bool CopyFlowWinding (winding_t *w, winding_t *keep, winding_t *dest, win
 	return true;
 }
 
-// gives the flow into leafnum from stack to a waiting thread; false: not given
-static bool GiveFlow (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi)
+// gives the flow into leafnum from stack to a waiting thread; false: not given (not inlined,
+// so it adds nothing to the recursion's stack frames)
+static FLOW_NOINLINE bool GiveFlow (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi)
 {
 	flowtask_t *task = (flowtask_t *)malloc (sizeof(flowtask_t));
 	if (!task)
@@ -726,15 +763,15 @@ static bool GiveFlow (int leafnum, threaddata_t *thread, pstack_t *stack, int lo
 }
 
 // flows into leafnum, or gives it to a waiting thread
-static inline void FlowInto (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi)
+static inline void FlowInto (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi, sepstore_t *store, int depth)
 {
 	if (s_flowTotal && s_idleThreads > s_queuedTasks && GiveFlow (leafnum, thread, stack, lo, hi))
 		return;
-	RecursiveLeafFlow (leafnum, thread, stack, lo, hi);
+	RecursiveLeafFlow (leafnum, thread, stack, lo, hi, store, depth);
 }
 
 // runs a flow another thread gave; false: there is none
-static bool RunGivenFlow ()
+static bool RunGivenFlow (int iThread)
 {
 	flowtask_t *task = NULL;
 	if (s_queuedTasks)
@@ -763,7 +800,7 @@ static bool RunGivenFlow ()
 	data->pstack_head.pass = NULL;
 	data->pstack_head.portalplane = task->base->plane;
 
-	RecursiveLeafFlow (task->leafnum, data, &task->frame, task->lo, task->hi);
+	RecursiveLeafFlow (task->leafnum, data, &task->frame, task->lo, task->hi, GetSeperatorStore (iThread), 0);
 
 	FlowAtomicAdd (&s_pendingTasks[task->base - portals], -1);
 	free (data);
@@ -775,14 +812,14 @@ static bool RunGivenFlow ()
 
 // waits, running given flows, until *count is 0 (a portal's given flows), or until all portals
 // are done (count NULL)
-static void HelpWithFlows (volatile long *count)
+static void HelpWithFlows (int iThread, volatile long *count)
 {
 	FlowAtomicAdd (&s_idleThreads, 1);
 	for (;;)
 	{
 		if (count ? *count <= 0 : s_flowDone >= s_flowTotal)
 			break;
-		if (!RunGivenFlow ())
+		if (!RunGivenFlow (iThread))
 			ThreadSleep (1);
 	}
 	FlowAtomicAdd (&s_idleThreads, -1);
@@ -891,7 +928,7 @@ Flood fill through the leafs
 If src_portal is NULL, this is the originating leaf
 ==================
 */
-void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, int prevLo, int prevHi)
+void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, int prevLo, int prevHi, sepstore_t *store, int depth)
 {
 	pstack_t	stack;
 	portal_t	*p;
@@ -926,9 +963,12 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, 
 
 	// Old Source compilers: the separators of this leaf's source and pass, made when first
 	// needed
-	sepcache_t	sepFront, sepBack;
-	sepFront.count = -1;
-	sepBack.count = -1;
+	sepcache_t	*sep = GetSeperatorCaches (store, depth);
+	if (sep)
+	{
+		sep[0].count = -1;
+		sep[1].count = -1;
+	}
 	
 	// check all portals for flowing into other leafs	
 	for (i=0 ; i<leaf->portals.Count() ; i++)
@@ -1014,18 +1054,18 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, 
 			// portal's bits too)
 			FlowAtomicOrByte (&thread->base->portalvis[pnum >> 3], (byte)(1 << (pnum & 7)));
 
-			FlowInto (p->leaf, thread, &stack, mightLo, mightHi);
+			FlowInto (p->leaf, thread, &stack, mightLo, mightHi, store, depth + 1);
 			continue;
 		}
 
-		if (stack.source == prevstack->source)
+		if (sep && stack.source == prevstack->source)
 		{
 			// Old Source compilers: the same source and pass as the leaf's other portals
-			stack.pass = ClipToCachedSeperators (&sepFront, stack.source, prevstack->pass, stack.pass, false, &stack);
+			stack.pass = ClipToCachedSeperators (&sep[0], stack.source, prevstack->pass, stack.pass, false, &stack);
 			if (!stack.pass)
 				continue;
 
-			stack.pass = ClipToCachedSeperators (&sepBack, prevstack->pass, stack.source, stack.pass, true, &stack);
+			stack.pass = ClipToCachedSeperators (&sep[1], prevstack->pass, stack.source, stack.pass, true, &stack);
 			if (!stack.pass)
 				continue;
 		}
@@ -1045,7 +1085,7 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, 
 		FlowAtomicOrByte (&thread->base->portalvis[pnum >> 3], (byte)(1 << (pnum & 7)));
 
 		// flow through it for real
-		FlowInto (p->leaf, thread, &stack, mightLo, mightHi);
+		FlowInto (p->leaf, thread, &stack, mightLo, mightHi, store, depth + 1);
 	}	
 }
 
@@ -1085,11 +1125,11 @@ void PortalFlow (int iThread, int portalnum)
 	int lo, hi;
 	BitRange (data.pstack_head.mightsee, portalbytes / 8, &lo, &hi);
 
-	RecursiveLeafFlow (p->leaf, &data, &data.pstack_head, lo, hi);
+	RecursiveLeafFlow (p->leaf, &data, &data.pstack_head, lo, hi, GetSeperatorStore (iThread), 0);
 
 	// Old Source compilers: the flows given to other threads finish first
 	if (s_flowTotal)
-		HelpWithFlows (&s_pendingTasks[p - portals]);
+		HelpWithFlows (iThread, &s_pendingTasks[p - portals]);
 
 	p->status = stat_done;
 
@@ -1103,7 +1143,7 @@ void PortalFlow (int iThread, int portalnum)
 	{
 		FlowAtomicAdd (&s_flowDone, 1);
 		if (s_flowStarted >= s_flowTotal)
-			HelpWithFlows (NULL);
+			HelpWithFlows (iThread, NULL);
 	}
 }
 

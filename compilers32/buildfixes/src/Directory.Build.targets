@@ -8,6 +8,9 @@
     C runtime only has them inline unless this library is linked.
   - /LARGEADDRESSAWARE: the 32-bit compilers can use 4 GB of memory on 64-bit Windows instead
     of 2 GB (big maps).
+  - vvis.exe: 4 MB of stack for each thread instead of 1 MB. vvis follows portals by
+    recursion, about 9 KB of stack per portal deep; with 1 MB a map whose portal chains go
+    about 115 deep crashes vvis. Nothing else changes.
   - Valve's projects treat warnings as errors (/W4 /WX), and Visual Studio 2015 and newer warn
     about things Visual Studio 2013 didn't. Only those newer warnings are switched off, so
     every other warning still stops the build: 4456, 4457, 4458, 4459 (a name hides another
@@ -23,6 +26,7 @@
     <Link>
       <AdditionalDependencies>%(AdditionalDependencies);legacy_stdio_definitions.lib</AdditionalDependencies>
       <LargeAddressAware Condition="'$(ConfigurationType)' == 'Application'">true</LargeAddressAware>
+      <StackReserveSize Condition="'$(MSBuildProjectName)' == 'vvis_launcher'">4194304</StackReserveSize>
     </Link>
   </ItemDefinitionGroup>
 </Project>

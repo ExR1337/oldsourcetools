@@ -110,7 +110,10 @@ jobs:
             $chars = [BitConverter]::ToUInt16($b, $pe + 22)
             if ($machine -ne 0x14c) { throw "$f isn't 32-bit (machine $machine)" }
             if ($f.EndsWith('.exe') -and -not ($chars -band 0x20)) { throw "$f isn't large address aware" }
-            Write-Host ("{0}: 32-bit, characteristics 0x{1:x}" -f $f, $chars)
+            # thread stack (SizeOfStackReserve of the PE32 optional header): 4 MB for vvis
+            $stack = [BitConverter]::ToUInt32($b, $pe + 24 + 72)
+            if ($f -eq 'vvis.exe' -and $stack -ne 4194304) { throw "vvis.exe has $stack bytes of stack, not 4 MB" }
+            Write-Host ("{0}: 32-bit, characteristics 0x{1:x}, stack {2}" -f $f, $chars, $stack)
           }
           Copy-Item compilers32\INSTALL.txt, compilers32\LICENSE, compilers32\thirdpartylegalnotices.txt $out
           $b = [IO.File]::ReadAllBytes("$out\vbsp.exe")

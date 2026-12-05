@@ -64,14 +64,14 @@ jobs:
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
           call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x86 || exit /b 1
           cl /nologo /c /O2 /Ob2 /Oi /Ot /Oy- /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /EHsc /D WIN32 /D _WIN32 /D NDEBUG /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /FAs /Faharness.asm harness.cpp || exit /b 1
-          link /nologo /LARGEADDRESSAWARE /OUT:visbench.exe harness.obj || exit /b 1
+          link /nologo /LARGEADDRESSAWARE /STACK:4194304 /OUT:visbench.exe harness.obj || exit /b 1
           dumpbin /headers visbench.exe | findstr /c:"machine"
 
       - name: Same result as Valve's flow (one thread, so both see the same finished portals)
         shell: pwsh
         working-directory: compilers32/vvisbench
         run: |
-          $names = 'obscura_prison', 'zs_ideasguy', 'ctf_3fort', 'fw_fauxfort', 'ctp_duoload', 'gm_construct_csm', 'gokuldham', 'gd_filtrate', 'gd_powerbreak', 'esc_strongside', 'dom_towtown', 'gd_bomba'
+          $names = 'obscura_prison', 'ctf_3fort', 'fw_fauxfort', 'ctp_duoload', 'gm_construct_csm', 'gokuldham', 'gd_filtrate', 'gd_powerbreak', 'esc_strongside', 'ctf_dirtiron', 'dom_gravelpit'
           $running = @{}
           $bad = 0; $done = 0; $slow = 0
           $queue = [System.Collections.Queue]::new()
@@ -103,7 +103,7 @@ jobs:
         working-directory: compilers32/vvisbench
         run: |
           $bad = 0
-          foreach ($n in 'zs_ideasguy', 'ctf_3fort') {
+          foreach ($n in 'obscura_prison', 'ctf_3fort') {
             $env:VISBENCH_SELFTEST = '8'
             & .\visbench.exe "prt\$n.prt" 1 new | Select-String -Pattern 'selftest|SELFTEST|portals'
             if ($LASTEXITCODE -ne 0) { $bad++; Write-Host "::error::$n differs" }
