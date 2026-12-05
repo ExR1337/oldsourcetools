@@ -201,6 +201,11 @@ static void RunThreads( int count, int numThreads, WorkFn fn )
 				fn( t, i );
 				if ( (int)s_itemTimes.size() == count )
 					s_itemTimes[i] = Now() - t0;
+				if ( getenv( "VISBENCH_PROGRESS" ) && ( i + 1 ) * 20 / count != i * 20 / count )
+				{
+					fprintf( stderr, "  %d%% handed out\n", ( i + 1 ) * 100 / count );
+					fflush( stderr );
+				}
 			}
 		} ) );
 	}
@@ -327,6 +332,17 @@ int main( int argc, char **argv )
 				diff++;
 		printf( "SELFTEST: %s (%d portals differ)\n", diff ? "DIFFERENT" : "IDENTICAL", diff );
 		return diff ? 2 : 0;
+	}
+
+	// every portal's visibility to a file, to compare runs in separate processes
+	if ( getenv( "VISBENCH_DUMP" ) )
+	{
+		FILE *f = fopen( getenv( "VISBENCH_DUMP" ), "wb" );
+		if ( !f )
+			Error( "can't write %s", getenv( "VISBENCH_DUMP" ) );
+		for ( int i = 0; i < g_numportals * 2; i++ )
+			fwrite( portals[i].portalvis, 1, portalbytes, f );
+		fclose( f );
 	}
 
 	// a checksum of the cluster vis, to compare runs

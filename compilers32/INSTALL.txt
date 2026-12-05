@@ -24,13 +24,35 @@ the base content (the hl2 folder) next to it. If a Steam update ever puts Valve'
 copy the five files again.
 
 WHAT IS DIFFERENT FROM VALVE'S COMPILERS
-- vrad: ambient occlusion (-ao, see below). Light for models (leaf ambient lighting) is
-  written as one light cube per leaf, like the Old Source compilers; it reads static props of version 4, 5, 6 and 10; maps without HDR
-  lighting lose the HDR default cubemaps.
+- vvis: faster, with the same result (see FASTER VVIS below).
+- vrad: ambient occlusion (-ao) and light bouncing off static props (-propbounce), see
+  below. Light for models (leaf ambient lighting) is written as one light cube per leaf,
+  like the Old Source compilers; it reads static props of version 4, 5, 6 and 10; maps
+  without HDR lighting lose the HDR default cubemaps.
 - vbsp: static props are written as version 5; default cubemaps as VTF 7.2.
 - All three: no face ids, displacement collision lump or overlay fades (newer engine only);
   no hammerid / mapversion entity keys; the newer "no shadows" face bit and overlay render
   order are cleared.
+
+FASTER VVIS
+vvis works out, for every portal, which other portals can be seen through it. It does the
+same work as Valve's vvis, in the same order and with the same math, and gives the same
+visibility, with less work:
+- the separating planes it clips portals with are made once for all the portals of a leaf
+  instead of again for each one (the same planes, used in the same order);
+- the "might see" bits are combined 16 bytes at a time, and only where they can be set;
+- at the end, when no portals are left to hand out, the threads that are done help the ones
+  still working on the hardest portals instead of waiting.
+Each thread also gets 4 MB of stack instead of 1 MB, so maps with very long chains of
+portals don't crash it.
+
+It was checked against Valve's vvis built with the same compiler and settings, one thread
+each, on public Source maps: every portal's visibility was the same, bit for bit, and it was
+about 1.5 to 1.8 times faster. With several threads, Valve's vvis doesn't give exactly the
+same result from run to run: portals that other threads have already finished let it skip
+work, and which ones are finished depends on timing. That moves a cluster pair or two, and
+the faster vvis behaves the same way. vvis's options are unchanged.
+
 AMBIENT OCCLUSION (vrad -ao)
 Bounced light gets darker where other surfaces are close around a point: in corners, under
 tables and overhangs, around the feet of props and walls. It is baked into the lightmaps and

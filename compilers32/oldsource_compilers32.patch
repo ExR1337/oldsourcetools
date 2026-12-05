@@ -1,9 +1,9 @@
 diff --git a/src/Directory.Build.targets b/src/Directory.Build.targets
 new file mode 100644
-index 0000000..a9702f7
+index 0000000..3fe5897
 --- /dev/null
 +++ b/src/Directory.Build.targets
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,32 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!--
 +  Old Source compilers (32-bit): build settings for Visual Studio 2022. MSBuild reads this file
@@ -14,6 +14,9 @@ index 0000000..a9702f7
 +    C runtime only has them inline unless this library is linked.
 +  - /LARGEADDRESSAWARE: the 32-bit compilers can use 4 GB of memory on 64-bit Windows instead
 +    of 2 GB (big maps).
++  - vvis.exe: 4 MB of stack for each thread instead of 1 MB. vvis follows portals by
++    recursion, about 9 KB of stack per portal deep; with 1 MB a map whose portal chains go
++    about 115 deep crashes vvis. Nothing else changes.
 +  - Valve's projects treat warnings as errors (/W4 /WX), and Visual Studio 2015 and newer warn
 +    about things Visual Studio 2013 didn't. Only those newer warnings are switched off, so
 +    every other warning still stops the build: 4456, 4457, 4458, 4459 (a name hides another
@@ -29,6 +32,7 @@ index 0000000..a9702f7
 +    <Link>
 +      <AdditionalDependencies>%(AdditionalDependencies);legacy_stdio_definitions.lib</AdditionalDependencies>
 +      <LargeAddressAware Condition="'$(ConfigurationType)' == 'Application'">true</LargeAddressAware>
++      <StackReserveSize Condition="'$(MSBuildProjectName)' == 'vvis_launcher'">4194304</StackReserveSize>
 +    </Link>
 +  </ItemDefinitionGroup>
 +</Project>
@@ -2516,8 +2520,648 @@ index f4f04a6..1024e03 100644
 +{
 +	return g_StaticPropMgr.GetBounceRadiance( nProp, pos, normal, iThread, radiance );
 +}
+diff --git a/src/utils/vvis/flow.cpp b/src/utils/vvis/flow.cpp
+index 716fc1a..c88bfbc 100644
+--- a/src/utils/vvis/flow.cpp
++++ b/src/utils/vvis/flow.cpp
+@@ -7,6 +7,13 @@
+ //=============================================================================//
+ #include "vis.h"
+ #include "vmpi.h"
++#include <emmintrin.h>
++#if defined( _MSC_VER )
++#include <intrin.h>
++#define FLOW_NOINLINE __declspec( noinline )
++#else
++#define FLOW_NOINLINE __attribute__( ( noinline ) )
++#endif
+ 
+ int g_TraceClusterStart = -1;
+ int g_TraceClusterStop = -1;
+@@ -373,6 +380,452 @@ winding_t	*ClipToSeperators (winding_t *source, winding_t *pass, winding_t *targ
+ }
+ 
+ 
++//-----------------------------------------------------------------------------
++// Old Source compilers: separators made once per leaf
++//
++// The separating planes ClipToSeperators makes depend only on the source and pass windings,
++// not on the target. RecursiveLeafFlow clips every portal of a leaf by the separators of the
++// same source and pass (each time the source wasn't chopped for that portal), so they are made
++// once, by ClipToSeperators' own code, kept in the order it makes them, and each target is
++// chopped by them in that order until it is gone, as ClipToSeperators does: the same planes,
++// the same windings, the same result, without making the planes again for every portal.
++//-----------------------------------------------------------------------------
++#define MAX_CACHED_SEPERATORS	64
++
++struct sepcache_t
++{
++	int			count;		// -1: not made yet, -2: more than fit (ClipToSeperators is used)
++	plane_t		planes[MAX_CACHED_SEPERATORS];
++};
++
++// ClipToSeperators' loops, with the chop replaced by keeping the plane
++static void MakeSeperators (winding_t *source, winding_t *pass, bool flipclip, sepcache_t *cache)
++{
++	int			i, j, k, l;
++	plane_t		plane;
++	Vector		v1, v2;
++	float		d;
++	vec_t		length;
++	int			counts[3];
++	bool		fliptest;
++	int			count = 0;
++
++// check all combinations	
++	for (i=0 ; i<source->numpoints ; i++)
++	{
++		l = (i+1)%source->numpoints;
++		VectorSubtract (source->points[l] , source->points[i], v1);
++
++	// fing a vertex of pass that makes a plane that puts all of the
++	// vertexes of pass on the front side and all of the vertexes of
++	// source on the back side
++		for (j=0 ; j<pass->numpoints ; j++)
++		{
++			VectorSubtract (pass->points[j], source->points[i], v2);
++
++			plane.normal[0] = v1[1]*v2[2] - v1[2]*v2[1];
++			plane.normal[1] = v1[2]*v2[0] - v1[0]*v2[2];
++			plane.normal[2] = v1[0]*v2[1] - v1[1]*v2[0];
++			
++		// if points don't make a valid plane, skip it
++
++			length = plane.normal[0] * plane.normal[0]
++			+ plane.normal[1] * plane.normal[1]
++			+ plane.normal[2] * plane.normal[2];
++			
++			if (length < ON_VIS_EPSILON)
++				continue;
++
++			length = 1/sqrt(length);
++			
++			plane.normal[0] *= length;
++			plane.normal[1] *= length;
++			plane.normal[2] *= length;
++
++			plane.dist = DotProduct (pass->points[j], plane.normal);
++
++		//
++		// find out which side of the generated seperating plane has the
++		// source portal
++		//
++			fliptest = false;
++			for (k=0 ; k<source->numpoints ; k++)
++			{
++				if (k == i || k == l)
++					continue;
++				d = DotProduct (source->points[k], plane.normal) - plane.dist;
++				if (d < -ON_VIS_EPSILON)
++				{	// source is on the negative side, so we want all
++					// pass and target on the positive side
++					fliptest = false;
++					break;
++				}
++				else if (d > ON_VIS_EPSILON)
++				{	// source is on the positive side, so we want all
++					// pass and target on the negative side
++					fliptest = true;
++					break;
++				}
++			}
++			if (k == source->numpoints)
++				continue;		// planar with source portal
++		//
++		// flip the normal if the source portal is backwards
++		//
++			if (fliptest)
++			{
++				VectorSubtract (vec3_origin, plane.normal, plane.normal);
++				plane.dist = -plane.dist;
++			}
++		//
++		// if all of the pass portal points are now on the positive side,
++		// this is the seperating plane
++		//
++			counts[0] = counts[1] = counts[2] = 0;
++			for (k=0 ; k<pass->numpoints ; k++)
++			{
++				if (k==j)
++					continue;
++				d = DotProduct (pass->points[k], plane.normal) - plane.dist;
++				if (d < -ON_VIS_EPSILON)
++					break;
++				else if (d > ON_VIS_EPSILON)
++					counts[0]++;
++				else
++					counts[2]++;
++			}
++			if (k != pass->numpoints)
++				continue;	// points on negative side, not a seperating plane
++				
++			if (!counts[0])
++				continue;	// planar with seperating plane
++		//
++		// flip the normal if we want the back side
++		//
++			if (flipclip)
++			{
++				VectorSubtract (vec3_origin, plane.normal, plane.normal);
++				plane.dist = -plane.dist;
++			}
++			
++		//
++		// keep the seperating plane
++		//
++			if (count == MAX_CACHED_SEPERATORS)
++			{
++				cache->count = -2;
++				return;
++			}
++			cache->planes[count++] = plane;
++		}
++	}
++	cache->count = count;
++}
++
++// ClipToSeperators with the planes made once
++static winding_t *ClipToCachedSeperators (sepcache_t *cache, winding_t *source, winding_t *pass, winding_t *target, bool flipclip, pstack_t *stack)
++{
++	if (cache->count == -1)
++		MakeSeperators (source, pass, flipclip, cache);
++	if (cache->count < 0)
++		return ClipToSeperators (source, pass, target, flipclip, stack);
++
++	for (int i=0 ; i<cache->count ; i++)
++	{
++		target = ChopWinding (target, stack, &cache->planes[i]);
++		if (!target)
++			return NULL;		// target is not visible
++	}
++	return target;
++}
++
++
++// The caches live outside the recursion's stack frames, so a flow can go exactly as deep as
++// in Valve's vvis before running out of thread stack: one pair of caches per depth, per thread,
++// made when first needed and kept for the whole run.
++#define MAX_SEP_LEVELS		2048
++#define MAX_FLOW_THREADS	64
++
++struct sepstore_t
++{
++	sepcache_t	*levels[MAX_SEP_LEVELS];
++};
++
++static sepstore_t *s_sepStores[MAX_FLOW_THREADS];
++
++static sepstore_t *GetSeperatorStore (int iThread)
++{
++	if (iThread < 0 || iThread >= MAX_FLOW_THREADS)
++		return NULL;
++	if (!s_sepStores[iThread])
++		s_sepStores[iThread] = (sepstore_t *)calloc (1, sizeof(sepstore_t));
++	return s_sepStores[iThread];
++}
++
++// the two caches of a depth; NULL: no caching there
++static sepcache_t *GetSeperatorCaches (sepstore_t *store, int depth)
++{
++	if (!store || depth >= MAX_SEP_LEVELS)
++		return NULL;
++	if (!store->levels[depth])
++		store->levels[depth] = (sepcache_t *)malloc (2 * sizeof(sepcache_t));
++	return store->levels[depth];
++}
++
++
++//-----------------------------------------------------------------------------
++// Old Source compilers: the "might see" bits, 16 bytes at a time and only where they can be
++// set
++//
++// Each stack keeps the range of 8 byte words its mightsee can have bits in; outside it every
++// bit is 0 (an AND with the previous stack's bits), so nothing outside it is read or written.
++// The bits themselves are the same as Valve's loop makes.
++//-----------------------------------------------------------------------------
++
++// the range of 8 byte words of bits that has bits set ([*pLo, *pHi), empty: lo == hi)
++static void BitRange (const byte *bits, int numwords, int *pLo, int *pHi)
++{
++	const unsigned int *w = (const unsigned int *)bits;
++	int lo = 0, hi = numwords;
++	while (lo < hi && !(w[lo*2] | w[lo*2+1]))
++		lo++;
++	while (hi > lo && !(w[hi*2-2] | w[hi*2-1]))
++		hi--;
++	*pLo = lo;
++	*pHi = hi;
++}
++
++// might = prev & test over the words [lo, hi); the range of might's set words comes back in
++// *pLo, *pHi; returns whether might has a bit vis hasn't
++static FLOW_NOINLINE bool MightSee (const byte *prev, const byte *test, const byte *vis, byte *might, int lo, int hi, int *pLo, int *pHi)
++{
++	const __m128i zero = _mm_setzero_si128();
++	__m128i more = zero;
++	int first = hi, last = lo;
++	int w = lo;
++	for ( ; w + 2 <= hi ; w += 2)
++	{
++		__m128i m = _mm_and_si128 (_mm_loadu_si128 ((const __m128i *)(prev + w*8)), _mm_loadu_si128 ((const __m128i *)(test + w*8)));
++		_mm_storeu_si128 ((__m128i *)(might + w*8), m);
++		more = _mm_or_si128 (more, _mm_andnot_si128 (_mm_loadu_si128 ((const __m128i *)(vis + w*8)), m));
++		int zeroMask = _mm_movemask_epi8 (_mm_cmpeq_epi8 (m, zero));
++		if (zeroMask != 0xFFFF)
++		{
++			if (first == hi)
++				first = (zeroMask & 0x00FF) != 0x00FF ? w : w + 1;
++			last = (zeroMask & 0xFF00) != 0xFF00 ? w + 2 : w + 1;
++		}
++	}
++	if (w < hi)
++	{
++		__m128i m = _mm_and_si128 (_mm_loadl_epi64 ((const __m128i *)(prev + w*8)), _mm_loadl_epi64 ((const __m128i *)(test + w*8)));
++		_mm_storel_epi64 ((__m128i *)(might + w*8), m);
++		more = _mm_or_si128 (more, _mm_andnot_si128 (_mm_loadl_epi64 ((const __m128i *)(vis + w*8)), m));
++		if ((_mm_movemask_epi8 (_mm_cmpeq_epi8 (m, zero)) & 0x00FF) != 0x00FF)
++		{
++			if (first == hi)
++				first = w;
++			last = w + 1;
++		}
++	}
++	if (first == hi)
++	{
++		first = last = lo;		// none set
++	}
++	*pLo = first;
++	*pHi = last;
++	return _mm_movemask_epi8 (_mm_cmpeq_epi8 (more, zero)) != 0xFFFF;
++}
++
++
++//-----------------------------------------------------------------------------
++// Old Source compilers: when there are no portals left to hand out, the threads that are
++// done help the ones still working
++//
++// vvis hands the portals out in order, the hardest last, so at the end a few threads work on
++// the hardest portals while the others have nothing to do. Then a thread working on a portal
++// gives the portals it would flow into next to the waiting threads (a copy of its stack: the
++// mightsee bits and the source and pass windings) instead of flowing into them itself. A
++// portal's visible portals are all the portals any of its flows reach, whichever thread runs
++// them and in whichever order (a flow is only skipped when it can't reach any portal not
++// already marked), and a portal is marked done only when all of its flows are finished.
++//-----------------------------------------------------------------------------
++#if defined( _MSC_VER )
++static inline long FlowAtomicAdd( volatile long *p, long value ) { return _InterlockedExchangeAdd( p, value ) + value; }
++static inline void FlowAtomicOrByte( byte *p, byte value ) { _InterlockedOr8( (volatile char *)p, (char)value ); }
++#else
++static inline long FlowAtomicAdd( volatile long *p, long value ) { return __sync_add_and_fetch( p, value ); }
++static inline void FlowAtomicOrByte( byte *p, byte value ) { __sync_fetch_and_or( p, value ); }
++#endif
++
++#define MAX_FLOW_TASKS	1024
++
++struct flowtask_t
++{
++	portal_t	*base;
++	int			leafnum;
++	int			lo, hi;
++	pstack_t	frame;
++};
++
++static volatile long	s_flowTotal;		// portals handed out; 0: no sharing (MPI, trace)
++static volatile long	s_flowStarted;
++static volatile long	s_flowDone;
++static volatile long	s_idleThreads;
++static volatile long	s_queuedTasks;
++static volatile long	*s_pendingTasks;	// per portal: its flows given to other threads, not done yet
++static flowtask_t		*s_tasks[MAX_FLOW_TASKS];
++static CThreadFastMutex	s_taskMutex;
++
++#ifdef VISBENCH
++bool g_bBenchIgnoreDone = false;	// benchmark only: the result doesn't depend on timing
++volatile long g_nBenchGivenFlows = 0;
++#define PORTAL_IS_DONE( p )	( (p)->status == stat_done && !g_bBenchIgnoreDone )
++#else
++#define PORTAL_IS_DONE( p )	( (p)->status == stat_done )
++#endif
++
++void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, int prevLo, int prevHi, sepstore_t *store, int depth);
++
++// called before the portals are handed out to the threads
++void PortalFlowSetup (int count)
++{
++	s_flowTotal = 0;
++	s_flowStarted = 0;
++	s_flowDone = 0;
++	s_idleThreads = 0;
++	s_queuedTasks = 0;
++	free ((void *)s_pendingTasks);
++	s_pendingTasks = (volatile long *)calloc (g_numportals*2, sizeof(long));
++	if (s_pendingTasks)
++		s_flowTotal = count;
++}
++
++static bool CopyFlowWinding (winding_t *w, winding_t *keep, winding_t *dest, winding_t **out)
++{
++	if (w == keep)
++	{
++		*out = w;		// a portal's own winding: never changes
++		return true;
++	}
++	if (w->numpoints > MAX_POINTS_ON_FIXED_WINDING)
++		return false;
++	dest->original = w->original;
++	dest->numpoints = w->numpoints;
++	memcpy (dest->points, w->points, w->numpoints * sizeof(Vector));
++	*out = dest;
++	return true;
++}
++
++// gives the flow into leafnum from stack to a waiting thread; false: not given (not inlined,
++// so it adds nothing to the recursion's stack frames)
++static FLOW_NOINLINE bool GiveFlow (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi)
++{
++	flowtask_t *task = (flowtask_t *)malloc (sizeof(flowtask_t));
++	if (!task)
++		return false;
++	pstack_t *frame = &task->frame;
++	if (!CopyFlowWinding (stack->source, thread->base->winding, &frame->windings[0], &frame->source) ||
++		!CopyFlowWinding (stack->pass, stack->portal->winding, &frame->windings[1], &frame->pass))
++	{
++		free (task);
++		return false;
++	}
++	task->base = thread->base;
++	task->leafnum = leafnum;
++	task->lo = lo;
++	task->hi = hi;
++	frame->next = NULL;
++	frame->leaf = stack->leaf;
++	frame->portal = stack->portal;
++	frame->portalplane = stack->portalplane;
++	frame->freewindings[0] = frame->freewindings[1] = frame->freewindings[2] = 0;
++	if (hi > lo)
++		memcpy (frame->mightsee + lo*8, stack->mightsee + lo*8, (hi - lo)*8);
++
++	int basenum = thread->base - portals;
++	FlowAtomicAdd (&s_pendingTasks[basenum], 1);
++	{
++		AUTO_LOCK_FM (s_taskMutex);
++		if (s_queuedTasks < MAX_FLOW_TASKS)
++		{
++			s_tasks[s_queuedTasks] = task;
++			s_queuedTasks = s_queuedTasks + 1;
++#ifdef VISBENCH
++			g_nBenchGivenFlows++;
++#endif
++			return true;
++		}
++	}
++	FlowAtomicAdd (&s_pendingTasks[basenum], -1);
++	free (task);
++	return false;
++}
++
++// flows into leafnum, or gives it to a waiting thread
++static inline void FlowInto (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi, sepstore_t *store, int depth)
++{
++	if (s_flowTotal && s_idleThreads > s_queuedTasks && GiveFlow (leafnum, thread, stack, lo, hi))
++		return;
++	RecursiveLeafFlow (leafnum, thread, stack, lo, hi, store, depth);
++}
++
++// runs a flow another thread gave; false: there is none
++static bool RunGivenFlow (int iThread)
++{
++	flowtask_t *task = NULL;
++	if (s_queuedTasks)
++	{
++		AUTO_LOCK_FM (s_taskMutex);
++		if (s_queuedTasks)
++		{
++			s_queuedTasks = s_queuedTasks - 1;
++			task = s_tasks[s_queuedTasks];
++		}
++	}
++	if (!task)
++		return false;
++
++	FlowAtomicAdd (&s_idleThreads, -1);
++
++	threaddata_t *data = (threaddata_t *)malloc (sizeof(threaddata_t));
++	if (!data)
++		Error ("Out of memory. RunGivenFlow");
++	data->base = task->base;
++	data->c_chains = 0;
++	data->pstack_head.next = NULL;
++	data->pstack_head.leaf = NULL;
++	data->pstack_head.portal = task->base;
++	data->pstack_head.source = task->base->winding;
++	data->pstack_head.pass = NULL;
++	data->pstack_head.portalplane = task->base->plane;
++
++	RecursiveLeafFlow (task->leafnum, data, &task->frame, task->lo, task->hi, GetSeperatorStore (iThread), 0);
++
++	FlowAtomicAdd (&s_pendingTasks[task->base - portals], -1);
++	free (data);
++	free (task);
++
++	FlowAtomicAdd (&s_idleThreads, 1);
++	return true;
++}
++
++// waits, running given flows, until *count is 0 (a portal's given flows), or until all portals
++// are done (count NULL)
++static void HelpWithFlows (int iThread, volatile long *count)
++{
++	FlowAtomicAdd (&s_idleThreads, 1);
++	for (;;)
++	{
++		if (count ? *count <= 0 : s_flowDone >= s_flowTotal)
++			break;
++		if (!RunGivenFlow (iThread))
++			ThreadSleep (1);
++	}
++	FlowAtomicAdd (&s_idleThreads, -1);
++}
++
++
+ class CPortalTrace
+ {
+ public:
+@@ -475,15 +928,17 @@ Flood fill through the leafs
+ If src_portal is NULL, this is the originating leaf
+ ==================
+ */
+-void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
++void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, int prevLo, int prevHi, sepstore_t *store, int depth)
+ {
+ 	pstack_t	stack;
+ 	portal_t	*p;
+ 	plane_t		backplane;
+ 	leaf_t 		*leaf;
+-	int			i, j;
+-	long		*test, *might, *vis, more;
++	int			i;
++	byte		*test;
++	bool		more;
+ 	int			pnum;
++	int			mightLo, mightHi;
+ 
+ 	// Early-out if we're a VMPI worker that's told to exit. If we don't do this here, then the
+ 	// worker might spin its wheels for a while on an expensive work unit and not be available to the pool.
+@@ -506,8 +961,14 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+ 	stack.leaf = leaf;
+ 	stack.portal = NULL;
+ 
+-	might = (long *)stack.mightsee;
+-	vis = (long *)thread->base->portalvis;
++	// Old Source compilers: the separators of this leaf's source and pass, made when first
++	// needed
++	sepcache_t	*sep = GetSeperatorCaches (store, depth);
++	if (sep)
++	{
++		sep[0].count = -1;
++		sep[1].count = -1;
++	}
+ 	
+ 	// check all portals for flowing into other leafs	
+ 	for (i=0 ; i<leaf->portals.Count() ; i++)
+@@ -516,27 +977,23 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+ 		p = leaf->portals[i];
+ 		pnum = p - portals;
+ 
+-		if ( ! (prevstack->mightsee[pnum >> 3] & (1<<(pnum&7)) ) )
++		// Old Source compilers: outside its range, prevstack's bits are 0
++		if ( (pnum >> 6) < prevLo || (pnum >> 6) >= prevHi || ! (prevstack->mightsee[pnum >> 3] & (1<<(pnum&7)) ) )
+ 		{
+ 			continue;	// can't possibly see it
+ 		}
+ 
+ 		// if the portal can't see anything we haven't allready seen, skip it
+-		if (p->status == stat_done)
++		if (PORTAL_IS_DONE (p))
+ 		{
+-			test = (long *)p->portalvis;
++			test = p->portalvis;
+ 		}
+ 		else
+ 		{
+-			test = (long *)p->portalflood;
++			test = p->portalflood;
+ 		}
+ 
+-		more = 0;
+-		for (j=0 ; j<portallongs ; j++)
+-		{
+-			might[j] = ((long *)prevstack->mightsee)[j] & test[j];
+-			more |= (might[j] & ~vis[j]);
+-		}
++		more = MightSee (prevstack->mightsee, test, thread->base->portalvis, stack.mightsee, prevLo, prevHi, &mightLo, &mightHi);
+ 		
+ 		if ( !more && CheckBit( thread->base->portalvis, pnum ) )
+ 		{	// can't see anything new
+@@ -593,26 +1050,42 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+ 		if (!prevstack->pass)
+ 		{	// the second leaf can only be blocked if coplanar
+ 
+-			// mark the portal as visible
+-			SetBit( thread->base->portalvis, pnum );
++			// mark the portal as visible (Old Source compilers: other threads can mark this
++			// portal's bits too)
++			FlowAtomicOrByte (&thread->base->portalvis[pnum >> 3], (byte)(1 << (pnum & 7)));
+ 
+-			RecursiveLeafFlow (p->leaf, thread, &stack);
++			FlowInto (p->leaf, thread, &stack, mightLo, mightHi, store, depth + 1);
+ 			continue;
+ 		}
+ 
+-		stack.pass = ClipToSeperators (stack.source, prevstack->pass, stack.pass, false, &stack);
+-		if (!stack.pass)
+-			continue;
++		if (sep && stack.source == prevstack->source)
++		{
++			// Old Source compilers: the same source and pass as the leaf's other portals
++			stack.pass = ClipToCachedSeperators (&sep[0], stack.source, prevstack->pass, stack.pass, false, &stack);
++			if (!stack.pass)
++				continue;
++
++			stack.pass = ClipToCachedSeperators (&sep[1], prevstack->pass, stack.source, stack.pass, true, &stack);
++			if (!stack.pass)
++				continue;
++		}
++		else
++		{
++			stack.pass = ClipToSeperators (stack.source, prevstack->pass, stack.pass, false, &stack);
++			if (!stack.pass)
++				continue;
+ 		
+-		stack.pass = ClipToSeperators (prevstack->pass, stack.source, stack.pass, true, &stack);
+-		if (!stack.pass)
+-			continue;
++			stack.pass = ClipToSeperators (prevstack->pass, stack.source, stack.pass, true, &stack);
++			if (!stack.pass)
++				continue;
++		}
+ 
+-		// mark the portal as visible
+-		SetBit( thread->base->portalvis, pnum );
++		// mark the portal as visible (Old Source compilers: other threads can mark this
++		// portal's bits too)
++		FlowAtomicOrByte (&thread->base->portalvis[pnum >> 3], (byte)(1 << (pnum & 7)));
+ 
+ 		// flow through it for real
+-		RecursiveLeafFlow (p->leaf, thread, &stack);
++		FlowInto (p->leaf, thread, &stack, mightLo, mightHi, store, depth + 1);
+ 	}	
+ }
+ 
+@@ -633,6 +1106,9 @@ void PortalFlow (int iThread, int portalnum)
+ 
+ 	p = sorted_portals[portalnum];
+ 	p->status = stat_working;
++
++	if (s_flowTotal)
++		FlowAtomicAdd (&s_flowStarted, 1);
+ 				
+ 	c_might = CountBits (p->portalflood, g_numportals*2);
+ 
+@@ -645,8 +1121,15 @@ void PortalFlow (int iThread, int portalnum)
+ 	for (i=0 ; i<portallongs ; i++)
+ 		((long *)data.pstack_head.mightsee)[i] = ((long *)p->portalflood)[i];
+ 
+-	RecursiveLeafFlow (p->leaf, &data, &data.pstack_head);
++	// Old Source compilers: the words of mightsee that have bits
++	int lo, hi;
++	BitRange (data.pstack_head.mightsee, portalbytes / 8, &lo, &hi);
++
++	RecursiveLeafFlow (p->leaf, &data, &data.pstack_head, lo, hi, GetSeperatorStore (iThread), 0);
+ 
++	// Old Source compilers: the flows given to other threads finish first
++	if (s_flowTotal)
++		HelpWithFlows (iThread, &s_pendingTasks[p - portals]);
+ 
+ 	p->status = stat_done;
+ 
+@@ -654,6 +1137,14 @@ void PortalFlow (int iThread, int portalnum)
+ 
+ 	qprintf ("portal:%4i  mightsee:%4i  cansee:%4i (%i chains)\n", 
+ 		(int)(p - portals),	c_might, c_can, data.c_chains);
++
++	// Old Source compilers: no portals left to hand out: help the threads still working
++	if (s_flowTotal)
++	{
++		FlowAtomicAdd (&s_flowDone, 1);
++		if (s_flowStarted >= s_flowTotal)
++			HelpWithFlows (iThread, NULL);
++	}
+ }
+ 
+ 
 diff --git a/src/utils/vvis/vvis.cpp b/src/utils/vvis/vvis.cpp
-index 0fb6138..38d8321 100644
+index 0fb6138..1e17ef2 100644
 --- a/src/utils/vvis/vvis.cpp
 +++ b/src/utils/vvis/vvis.cpp
 @@ -22,6 +22,7 @@
@@ -2528,7 +3172,26 @@ index 0fb6138..38d8321 100644
  
  
  int			g_numportals;
-@@ -1075,7 +1076,7 @@ int RunVVis( int argc, char **argv )
+@@ -286,6 +287,8 @@ static int CompressAndCrosscheckClusterVis( int clusternum )
+ CalcPortalVis
+ ==================
+ */
++void PortalFlowSetup (int count);
++
+ void CalcPortalVis (void)
+ {
+ 	int		i;
+@@ -308,6 +311,9 @@ void CalcPortalVis (void)
+ 	}
+ 	else 
+ 	{
++		// Old Source compilers: lets the threads that run out of portals help the others
++		// (flow.cpp)
++		PortalFlowSetup (g_numportals*2);
+ 		RunThreadsOnIndividual (g_numportals*2, true, PortalFlow);
+ 	}
+ }
+@@ -1075,7 +1081,7 @@ int RunVVis( int argc, char **argv )
  	double		start, end;
  
  
