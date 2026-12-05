@@ -7,10 +7,12 @@
 // flow_orig.cpp is Valve's vvis flow.cpp, flow_new.cpp the changed one
 // (compilers32/changes/src/utils/vvis/flow.cpp), both unchanged: vis.h here stands in for
 // Valve's headers with the same types and inline math.
+#define VISBENCH
 #include "vis.h"
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 
 const Vector vec3_origin( 0, 0, 0 );
 bool g_bUseRadius = false;
@@ -26,6 +28,7 @@ static bool s_verbose = false;
 void Error( const char *fmt, ... ) { va_list a; va_start( a, fmt ); vfprintf( stderr, fmt, a ); va_end( a ); fprintf( stderr, "\n" ); exit( 1 ); }
 void Msg( const char *fmt, ... ) { va_list a; va_start( a, fmt ); vprintf( fmt, a ); va_end( a ); }
 void Warning( const char *fmt, ... ) { va_list a; va_start( a, fmt ); vprintf( fmt, a ); va_end( a ); }
+void ThreadSleep( unsigned ms ) { std::this_thread::sleep_for( std::chrono::milliseconds( ms ) ); }
 void qprintf( const char *fmt, ... ) { if ( !s_verbose ) return; va_list a; va_start( a, fmt ); vprintf( fmt, a ); va_end( a ); }
 
 namespace orig
@@ -177,6 +180,9 @@ static int PComp( const void *a, const void *b )
 	return 1;
 }
 
+static double Now();
+static std::vector< double > s_itemTimes;
+
 // Valve's RunThreadsOnIndividual: work items handed out in order
 typedef void ( *WorkFn )( int, int );
 static void RunThreads( int count, int numThreads, WorkFn fn )
@@ -191,7 +197,10 @@ static void RunThreads( int count, int numThreads, WorkFn fn )
 				int i = next++;
 				if ( i >= count )
 					break;
+				double t0 = Now();
 				fn( t, i );
+				if ( (int)s_itemTimes.size() == count )
+					s_itemTimes[i] = Now() - t0;
 			}
 		} ) );
 	}
@@ -260,6 +269,11 @@ int main( int argc, char **argv )
 	if ( runNew )
 	{
 		for ( int i = 0; i < g_numportals * 2; i++ ) { memset( portals[i].portalvis, 0, portalbytes ); portals[i].status = stat_none; }
+		s_itemTimes.assign( g_numportals * 2, 0.0 );
+		if ( getenv( "VISBENCH_IGNORE_DONE" ) )
+			fast::g_bBenchIgnoreDone = true;
+		if ( !getenv( "VISBENCH_NO_SHARING" ) )
+			fast::PortalFlowSetup( g_numportals * 2 );
 		t0 = Now();
 		RunThreads( g_numportals * 2, numThreads, fast::PortalFlow );
 		tNew = Now() - t0;
@@ -267,6 +281,52 @@ int main( int argc, char **argv )
 		for ( int i = 0; i < g_numportals * 2; i++ )
 			visNew.push_back( std::vector< byte >( portals[i].portalvis, portals[i].portalvis + portalbytes ) );
 		ClusterVis( clNew );
+	}
+
+	// how Valve's thread scheduling (portals handed out in order) would spread these
+	// portals' times over 8, 16 and 32 threads
+	if ( runNew && numThreads == 1 && getenv( "VISBENCH_SCHEDULE" ) )
+	{
+		double total = 0;
+		for ( double t : s_itemTimes ) total += t;
+		for ( int threads : { 8, 16, 32 } )
+		{
+			std::vector< double > freeAt( threads, 0.0 );
+			for ( double t : s_itemTimes )
+			{
+				int best = 0;
+				for ( int k = 1; k < threads; k++ ) if ( freeAt[k] < freeAt[best] ) best = k;
+				freeAt[best] += t;
+			}
+			double end = 0;
+			for ( double f : freeAt ) if ( f > end ) end = f;
+			printf( "%d threads: %.2fs (perfect split %.2fs), longest portal %.2fs\n", threads, end, total / threads, *std::max_element( s_itemTimes.begin(), s_itemTimes.end() ) );
+		}
+	}
+
+	// selftest: with every portal's result independent of timing, one thread and many threads
+	// (sharing flows at the end) must mark the same portals
+	if ( runNew && getenv( "VISBENCH_SELFTEST" ) )
+	{
+		fast::g_bBenchIgnoreDone = true;
+		std::vector< std::vector< byte > > runs[2];
+		for ( int r = 0; r < 2; r++ )
+		{
+			for ( int i = 0; i < g_numportals * 2; i++ ) { memset( portals[i].portalvis, 0, portalbytes ); portals[i].status = stat_none; }
+			fast::g_nBenchGivenFlows = 0;
+			fast::PortalFlowSetup( g_numportals * 2 );
+			t0 = Now();
+			RunThreads( g_numportals * 2, r ? atoi( getenv( "VISBENCH_SELFTEST" ) ) : 1, fast::PortalFlow );
+			printf( "selftest run %d: %.2fs, %ld flows given to other threads\n", r, Now() - t0, (long)fast::g_nBenchGivenFlows );
+			for ( int i = 0; i < g_numportals * 2; i++ )
+				runs[r].push_back( std::vector< byte >( portals[i].portalvis, portals[i].portalvis + portalbytes ) );
+		}
+		int diff = 0;
+		for ( int i = 0; i < g_numportals * 2; i++ )
+			if ( runs[0][i] != runs[1][i] )
+				diff++;
+		printf( "SELFTEST: %s (%d portals differ)\n", diff ? "DIFFERENT" : "IDENTICAL", diff );
+		return diff ? 2 : 0;
 	}
 
 	// a checksum of the cluster vis, to compare runs

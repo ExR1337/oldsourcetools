@@ -287,6 +287,8 @@ static int CompressAndCrosscheckClusterVis( int clusternum )
 CalcPortalVis
 ==================
 */
+void PortalFlowSetup (int count);
+
 void CalcPortalVis (void)
 {
 	int		i;
@@ -309,6 +311,9 @@ void CalcPortalVis (void)
 	}
 	else 
 	{
+		// Old Source compilers: lets the threads that run out of portals help the others
+		// (flow.cpp)
+		PortalFlowSetup (g_numportals*2);
 		RunThreadsOnIndividual (g_numportals*2, true, PortalFlow);
 	}
 }

@@ -76,6 +76,7 @@ public:
 	std::mutex m;
 };
 #define AUTO_LOCK_FM( mtx ) std::lock_guard< std::mutex > _autolock( ( mtx ).m )
+void ThreadSleep( unsigned ms );
 
 void Error( const char *fmt, ... );
 void Msg( const char *fmt, ... );

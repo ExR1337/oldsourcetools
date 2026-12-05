@@ -8,6 +8,9 @@
 #include "vis.h"
 #include "vmpi.h"
 #include <emmintrin.h>
+#if defined( _MSC_VER )
+#include <intrin.h>
+#endif
 
 int g_TraceClusterStart = -1;
 int g_TraceClusterStop = -1;
@@ -599,6 +602,193 @@ static bool MightSee (const byte *prev, const byte *test, const byte *vis, byte 
 }
 
 
+//-----------------------------------------------------------------------------
+// Old Source compilers: when there are no portals left to hand out, the threads that are
+// done help the ones still working
+//
+// vvis hands the portals out in order, the hardest last, so at the end a few threads work on
+// the hardest portals while the others have nothing to do. Then a thread working on a portal
+// gives the portals it would flow into next to the waiting threads (a copy of its stack: the
+// mightsee bits and the source and pass windings) instead of flowing into them itself. A
+// portal's visible portals are all the portals any of its flows reach, whichever thread runs
+// them and in whichever order (a flow is only skipped when it can't reach any portal not
+// already marked), and a portal is marked done only when all of its flows are finished.
+//-----------------------------------------------------------------------------
+#if defined( _MSC_VER )
+static inline long FlowAtomicAdd( volatile long *p, long value ) { return _InterlockedExchangeAdd( p, value ) + value; }
+static inline void FlowAtomicOrByte( byte *p, byte value ) { _InterlockedOr8( (volatile char *)p, (char)value ); }
+#else
+static inline long FlowAtomicAdd( volatile long *p, long value ) { return __sync_add_and_fetch( p, value ); }
+static inline void FlowAtomicOrByte( byte *p, byte value ) { __sync_fetch_and_or( p, value ); }
+#endif
+
+#define MAX_FLOW_TASKS	1024
+
+struct flowtask_t
+{
+	portal_t	*base;
+	int			leafnum;
+	int			lo, hi;
+	pstack_t	frame;
+};
+
+static volatile long	s_flowTotal;		// portals handed out; 0: no sharing (MPI, trace)
+static volatile long	s_flowStarted;
+static volatile long	s_flowDone;
+static volatile long	s_idleThreads;
+static volatile long	s_queuedTasks;
+static volatile long	*s_pendingTasks;	// per portal: its flows given to other threads, not done yet
+static flowtask_t		*s_tasks[MAX_FLOW_TASKS];
+static CThreadFastMutex	s_taskMutex;
+
+#ifdef VISBENCH
+bool g_bBenchIgnoreDone = false;	// benchmark only: the result doesn't depend on timing
+volatile long g_nBenchGivenFlows = 0;
+#define PORTAL_IS_DONE( p )	( (p)->status == stat_done && !g_bBenchIgnoreDone )
+#else
+#define PORTAL_IS_DONE( p )	( (p)->status == stat_done )
+#endif
+
+void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, int prevLo, int prevHi);
+
+// called before the portals are handed out to the threads
+void PortalFlowSetup (int count)
+{
+	s_flowTotal = 0;
+	s_flowStarted = 0;
+	s_flowDone = 0;
+	s_idleThreads = 0;
+	s_queuedTasks = 0;
+	free ((void *)s_pendingTasks);
+	s_pendingTasks = (volatile long *)calloc (g_numportals*2, sizeof(long));
+	if (s_pendingTasks)
+		s_flowTotal = count;
+}
+
+static bool CopyFlowWinding (winding_t *w, winding_t *keep, winding_t *dest, winding_t **out)
+{
+	if (w == keep)
+	{
+		*out = w;		// a portal's own winding: never changes
+		return true;
+	}
+	if (w->numpoints > MAX_POINTS_ON_FIXED_WINDING)
+		return false;
+	dest->original = w->original;
+	dest->numpoints = w->numpoints;
+	memcpy (dest->points, w->points, w->numpoints * sizeof(Vector));
+	*out = dest;
+	return true;
+}
+
+// gives the flow into leafnum from stack to a waiting thread; false: not given
+static bool GiveFlow (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi)
+{
+	flowtask_t *task = (flowtask_t *)malloc (sizeof(flowtask_t));
+	if (!task)
+		return false;
+	pstack_t *frame = &task->frame;
+	if (!CopyFlowWinding (stack->source, thread->base->winding, &frame->windings[0], &frame->source) ||
+		!CopyFlowWinding (stack->pass, stack->portal->winding, &frame->windings[1], &frame->pass))
+	{
+		free (task);
+		return false;
+	}
+	task->base = thread->base;
+	task->leafnum = leafnum;
+	task->lo = lo;
+	task->hi = hi;
+	frame->next = NULL;
+	frame->leaf = stack->leaf;
+	frame->portal = stack->portal;
+	frame->portalplane = stack->portalplane;
+	frame->freewindings[0] = frame->freewindings[1] = frame->freewindings[2] = 0;
+	if (hi > lo)
+		memcpy (frame->mightsee + lo*8, stack->mightsee + lo*8, (hi - lo)*8);
+
+	int basenum = thread->base - portals;
+	FlowAtomicAdd (&s_pendingTasks[basenum], 1);
+	{
+		AUTO_LOCK_FM (s_taskMutex);
+		if (s_queuedTasks < MAX_FLOW_TASKS)
+		{
+			s_tasks[s_queuedTasks] = task;
+			s_queuedTasks = s_queuedTasks + 1;
+#ifdef VISBENCH
+			g_nBenchGivenFlows++;
+#endif
+			return true;
+		}
+	}
+	FlowAtomicAdd (&s_pendingTasks[basenum], -1);
+	free (task);
+	return false;
+}
+
+// flows into leafnum, or gives it to a waiting thread
+static inline void FlowInto (int leafnum, threaddata_t *thread, pstack_t *stack, int lo, int hi)
+{
+	if (s_flowTotal && s_idleThreads > s_queuedTasks && GiveFlow (leafnum, thread, stack, lo, hi))
+		return;
+	RecursiveLeafFlow (leafnum, thread, stack, lo, hi);
+}
+
+// runs a flow another thread gave; false: there is none
+static bool RunGivenFlow ()
+{
+	flowtask_t *task = NULL;
+	if (s_queuedTasks)
+	{
+		AUTO_LOCK_FM (s_taskMutex);
+		if (s_queuedTasks)
+		{
+			s_queuedTasks = s_queuedTasks - 1;
+			task = s_tasks[s_queuedTasks];
+		}
+	}
+	if (!task)
+		return false;
+
+	FlowAtomicAdd (&s_idleThreads, -1);
+
+	threaddata_t *data = (threaddata_t *)malloc (sizeof(threaddata_t));
+	if (!data)
+		Error ("Out of memory. RunGivenFlow");
+	data->base = task->base;
+	data->c_chains = 0;
+	data->pstack_head.next = NULL;
+	data->pstack_head.leaf = NULL;
+	data->pstack_head.portal = task->base;
+	data->pstack_head.source = task->base->winding;
+	data->pstack_head.pass = NULL;
+	data->pstack_head.portalplane = task->base->plane;
+
+	RecursiveLeafFlow (task->leafnum, data, &task->frame, task->lo, task->hi);
+
+	FlowAtomicAdd (&s_pendingTasks[task->base - portals], -1);
+	free (data);
+	free (task);
+
+	FlowAtomicAdd (&s_idleThreads, 1);
+	return true;
+}
+
+// waits, running given flows, until *count is 0 (a portal's given flows), or until all portals
+// are done (count NULL)
+static void HelpWithFlows (volatile long *count)
+{
+	FlowAtomicAdd (&s_idleThreads, 1);
+	for (;;)
+	{
+		if (count ? *count <= 0 : s_flowDone >= s_flowTotal)
+			break;
+		if (!RunGivenFlow ())
+			ThreadSleep (1);
+	}
+	FlowAtomicAdd (&s_idleThreads, -1);
+}
+
+
 class CPortalTrace
 {
 public:
@@ -754,7 +944,7 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, 
 		}
 
 		// if the portal can't see anything we haven't allready seen, skip it
-		if (p->status == stat_done)
+		if (PORTAL_IS_DONE (p))
 		{
 			test = p->portalvis;
 		}
@@ -820,10 +1010,11 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, 
 		if (!prevstack->pass)
 		{	// the second leaf can only be blocked if coplanar
 
-			// mark the portal as visible
-			SetBit( thread->base->portalvis, pnum );
+			// mark the portal as visible (Old Source compilers: other threads can mark this
+			// portal's bits too)
+			FlowAtomicOrByte (&thread->base->portalvis[pnum >> 3], (byte)(1 << (pnum & 7)));
 
-			RecursiveLeafFlow (p->leaf, thread, &stack, mightLo, mightHi);
+			FlowInto (p->leaf, thread, &stack, mightLo, mightHi);
 			continue;
 		}
 
@@ -849,11 +1040,12 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack, 
 				continue;
 		}
 
-		// mark the portal as visible
-		SetBit( thread->base->portalvis, pnum );
+		// mark the portal as visible (Old Source compilers: other threads can mark this
+		// portal's bits too)
+		FlowAtomicOrByte (&thread->base->portalvis[pnum >> 3], (byte)(1 << (pnum & 7)));
 
 		// flow through it for real
-		RecursiveLeafFlow (p->leaf, thread, &stack, mightLo, mightHi);
+		FlowInto (p->leaf, thread, &stack, mightLo, mightHi);
 	}	
 }
 
@@ -874,6 +1066,9 @@ void PortalFlow (int iThread, int portalnum)
 
 	p = sorted_portals[portalnum];
 	p->status = stat_working;
+
+	if (s_flowTotal)
+		FlowAtomicAdd (&s_flowStarted, 1);
 				
 	c_might = CountBits (p->portalflood, g_numportals*2);
 
@@ -892,6 +1087,9 @@ void PortalFlow (int iThread, int portalnum)
 
 	RecursiveLeafFlow (p->leaf, &data, &data.pstack_head, lo, hi);
 
+	// Old Source compilers: the flows given to other threads finish first
+	if (s_flowTotal)
+		HelpWithFlows (&s_pendingTasks[p - portals]);
 
 	p->status = stat_done;
 
@@ -899,6 +1097,14 @@ void PortalFlow (int iThread, int portalnum)
 
 	qprintf ("portal:%4i  mightsee:%4i  cansee:%4i (%i chains)\n", 
 		(int)(p - portals),	c_might, c_can, data.c_chains);
+
+	// Old Source compilers: no portals left to hand out: help the threads still working
+	if (s_flowTotal)
+	{
+		FlowAtomicAdd (&s_flowDone, 1);
+		if (s_flowStarted >= s_flowTotal)
+			HelpWithFlows (NULL);
+	}
 }
 
 

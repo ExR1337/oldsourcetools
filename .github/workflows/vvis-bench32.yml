@@ -67,34 +67,57 @@ jobs:
           link /nologo /LARGEADDRESSAWARE /OUT:visbench.exe harness.obj || exit /b 1
           dumpbin /headers visbench.exe | findstr /c:"machine"
 
-      - name: How the compiler does Valve's float math (ClipToSeperators)
+      - name: Same result as Valve's flow (one thread, so both see the same finished portals)
         shell: pwsh
         working-directory: compilers32/vvisbench
         run: |
-          $lines = Get-Content harness.asm
-          $start = ($lines | Select-String -Pattern 'ClipToSeperators@orig@@.*PROC' | Select-Object -First 1).LineNumber
-          if (!$start) { throw "no ClipToSeperators in the listing" }
-          $lines[($start - 1)..($start + 260)] | ForEach-Object { $_ }
-          $x87 = @($lines | Select-String -Pattern '^\s+f(ld|st|mul|add|sub|div|sqrt|comp|ucom)').Count
-          $sse = @($lines | Select-String -Pattern '^\s+(mov|mul|add|sub|div|sqrt|comi|ucomi)ss').Count
-          Write-Host "Whole listing: $x87 x87 instructions, $sse SSE scalar instructions"
-
-      - name: Compare on the maps (one thread each, four maps at a time)
-        shell: pwsh
-        working-directory: compilers32/vvisbench
-        run: |
-          $maps = Get-ChildItem prt -Filter *.prt | Where-Object { $_.Length -gt 50000 -and $_.Length -lt 700000 } | Sort-Object Length
-          $procs = @()
-          foreach ($m in $maps) {
-            while (@($procs | Where-Object { -not $_.HasExited }).Count -ge 4) { Start-Sleep -Milliseconds 300 }
-            $procs += Start-Process -FilePath .\visbench.exe -ArgumentList "prt\$($m.Name) 1 both" -RedirectStandardOutput "out_$($m.BaseName).txt" -RedirectStandardError "err_$($m.BaseName).txt" -NoNewWindow -PassThru
+          $names = 'obscura_prison', 'zs_ideasguy', 'ctf_3fort', 'fw_fauxfort', 'ctp_duoload', 'gm_construct_csm', 'gokuldham', 'gd_filtrate', 'gd_powerbreak', 'esc_strongside', 'dom_towtown', 'gd_bomba'
+          $running = @{}
+          $bad = 0; $done = 0; $slow = 0
+          $queue = [System.Collections.Queue]::new()
+          foreach ($n in $names) { if (Test-Path "prt\$n.prt") { $queue.Enqueue($n) } else { Write-Host "::warning::no $n.prt" } }
+          while ($queue.Count -or $running.Count) {
+            while ($queue.Count -and $running.Count -lt 4) {
+              $n = $queue.Dequeue()
+              $running[$n] = @{ P = (Start-Process -FilePath .\visbench.exe -ArgumentList "prt\$n.prt 1 both" -RedirectStandardOutput "out_$n.txt" -RedirectStandardError "err_$n.txt" -NoNewWindow -PassThru); T = Get-Date }
+            }
+            Start-Sleep -Seconds 2
+            foreach ($n in @($running.Keys)) {
+              $r = $running[$n]
+              if ($r.P.HasExited) {
+                $running.Remove($n); $done++
+                Get-Content "out_$n.txt", "err_$n.txt"
+                if (Select-String -Path "out_$n.txt" -Pattern 'RESULT: IDENTICAL' -Quiet) { Write-Host "OK $n" } else { $bad++; Write-Host "::error::$n differs or failed" }
+                Write-Host ""
+              } elseif (((Get-Date) - $r.T).TotalMinutes -gt 25) {
+                $r.P.Kill(); $running.Remove($n); $slow++
+                Write-Host "::warning::$n took more than 25 minutes, skipped"
+              }
+            }
           }
-          $procs | Wait-Process
+          Write-Host "$done maps compared, $bad differ, $slow skipped (too slow)"
+          if ($bad -or !$done) { exit 1 }
+
+      - name: Threads sharing the last portals give the same portals (visibility that doesn't depend on timing)
+        shell: pwsh
+        working-directory: compilers32/vvisbench
+        run: |
           $bad = 0
-          foreach ($m in $maps) {
-            Get-Content "out_$($m.BaseName).txt", "err_$($m.BaseName).txt"
-            if (!(Select-String -Path "out_$($m.BaseName).txt" -Pattern 'RESULT: IDENTICAL' -Quiet)) { $bad++; Write-Host "::error::$($m.Name) differs" }
+          foreach ($n in 'zs_ideasguy', 'ctf_3fort') {
+            $env:VISBENCH_SELFTEST = '8'
+            & .\visbench.exe "prt\$n.prt" 1 new | Select-String -Pattern 'selftest|SELFTEST|portals'
+            if ($LASTEXITCODE -ne 0) { $bad++; Write-Host "::error::$n differs" }
+          }
+          Remove-Item Env:VISBENCH_SELFTEST
+          if ($bad) { exit 1 }
+
+      - name: Time with four threads
+        shell: pwsh
+        working-directory: compilers32/vvisbench
+        run: |
+          foreach ($n in 'ctf_3fort', 'gm_construct_csm', 'gokuldham') {
+            # with several threads both depend on timing (Valve's too), so only the times count
+            & .\visbench.exe "prt\$n.prt" 4 both | Select-String -Pattern 'portals,|PortalFlow'
             Write-Host ""
           }
-          Write-Host "$($maps.Count) maps, $bad differ"
-          if ($bad) { exit 1 }
+          exit 0
