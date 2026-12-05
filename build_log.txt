@@ -1,0 +1,825 @@
+Build started 12/5/2026 6:15:43 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\tier1\tier1.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\tier1.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\tier1.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\tier1.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\lib\public\.\tier1.lib ( for /f "delims=" %%A in ('attrib "..\lib\public\.\tier1.lib"') do set valveTmpIsReadOnly="%%A"
+         ) else ( if not EXIST ..\lib\public\. mkdir ..\lib\public\. )
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" (
+             attrib -r ..\lib\public\.\tier1.lib
+             ..\devtools\bin\gnu\touch.exe -d "1999-01-01" ..\lib\public\.\tier1.lib
+             attrib +r ..\lib\public\.\tier1.lib
+         )
+         if exist "..\devtools\bin\vpc.exe" "..\devtools\bin\vpc.exe" -crc2 "tier1.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - tier1.vpc
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\common /I..\public /I..\public\tier0 /I..\public\tier1 /Z7 /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _LIB /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D _DLL_EXT=.dll /D LIBNAME=tier1 /D BINK_VIDEO /D AVI_VIDEO /D WMV_VIDEO /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D TIER1_STATIC_LIB /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\tier1 /D _DLL_EXT=.dll /D VPCGAME=hl2 /D SOURCE1=1 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Fo".\Release\.\/" /Fd".\Release\.\/tier1.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt /d2Zi+ /Gw bitbuf.cpp byteswap.cpp characterset.cpp checksum_crc.cpp checksum_md5.cpp checksum_sha1.cpp commandbuffer.cpp convar.cpp datamanager.cpp diff.cpp generichash.cpp ilocalize.cpp interface.cpp KeyValues.cpp kvpacker.cpp lzmaDecoder.cpp mempool.cpp memstack.cpp NetAdr.cpp newbitbuf.cpp rangecheckedvar.cpp reliabletimer.cpp "snappy-sinksource.cpp" "snappy-stubs-internal.cpp" snappy.cpp sparsematrix.cpp splitstring.cpp stringpool.cpp strtools.cpp tier1.cpp tokenreader.cpp uniqueid.cpp utlbuffer.cpp utlbufferutil.cpp utlstring.cpp utlsymbol.cpp
+         bitbuf.cpp
+         byteswap.cpp
+         characterset.cpp
+         checksum_crc.cpp
+         checksum_md5.cpp
+         checksum_sha1.cpp
+         commandbuffer.cpp
+         convar.cpp
+         datamanager.cpp
+         diff.cpp
+         generichash.cpp
+         ilocalize.cpp
+         interface.cpp
+         KeyValues.cpp
+         kvpacker.cpp
+         lzmaDecoder.cpp
+         mempool.cpp
+         memstack.cpp
+         NetAdr.cpp
+         newbitbuf.cpp
+         rangecheckedvar.cpp
+         reliabletimer.cpp
+         snappy-sinksource.cpp
+         snappy-stubs-internal.cpp
+         snappy.cpp
+         sparsematrix.cpp
+         splitstring.cpp
+         stringpool.cpp
+         strtools.cpp
+         tier1.cpp
+         tokenreader.cpp
+         uniqueid.cpp
+         utlbuffer.cpp
+         utlbufferutil.cpp
+         utlstring.cpp
+         utlsymbol.cpp
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\common /I..\public /I..\public\tier0 /I..\public\tier1 /Z7 /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _LIB /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D _DLL_EXT=.dll /D LIBNAME=tier1 /D BINK_VIDEO /D AVI_VIDEO /D WMV_VIDEO /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D TIER1_STATIC_LIB /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\tier1 /D _DLL_EXT=.dll /D VPCGAME=hl2 /D SOURCE1=1 /GF /Gm- /EHsc /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Fo".\Release\.\/" /Fd".\Release\.\/tier1.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt /d2Zi+ /Gw processor_detect.cpp
+         processor_detect.cpp
+       Lib:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\Lib.exe /OUT:"..\lib\public\.\tier1.lib" Rpcrt4.lib /NOLOGO /MACHINE:X86  /ignore:4221 .\Release\.\/bitbuf.obj
+         .\Release\.\/byteswap.obj
+         .\Release\.\/characterset.obj
+         .\Release\.\/checksum_crc.obj
+         .\Release\.\/checksum_md5.obj
+         .\Release\.\/checksum_sha1.obj
+         .\Release\.\/commandbuffer.obj
+         .\Release\.\/convar.obj
+         .\Release\.\/datamanager.obj
+         .\Release\.\/diff.obj
+         .\Release\.\/generichash.obj
+         .\Release\.\/ilocalize.obj
+         .\Release\.\/interface.obj
+         .\Release\.\/KeyValues.obj
+         .\Release\.\/kvpacker.obj
+         .\Release\.\/lzmaDecoder.obj
+         .\Release\.\/mempool.obj
+         .\Release\.\/memstack.obj
+         .\Release\.\/NetAdr.obj
+         .\Release\.\/newbitbuf.obj
+         .\Release\.\/processor_detect.obj
+         .\Release\.\/rangecheckedvar.obj
+         .\Release\.\/reliabletimer.obj
+         ".\Release\.\/snappy-sinksource.obj"
+         ".\Release\.\/snappy-stubs-internal.obj"
+         .\Release\.\/snappy.obj
+         .\Release\.\/sparsematrix.obj
+         .\Release\.\/splitstring.obj
+         .\Release\.\/stringpool.obj
+         .\Release\.\/strtools.obj
+         .\Release\.\/tier1.obj
+         .\Release\.\/tokenreader.obj
+         .\Release\.\/uniqueid.obj
+         .\Release\.\/utlbuffer.obj
+         .\Release\.\/utlbufferutil.obj
+         .\Release\.\/utlstring.obj
+         .\Release\.\/utlsymbol.obj
+         tier1.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\lib\public\tier1.lib
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\tier1.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\tier1.tlog\tier1.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\tier1\tier1.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:17.79
+Build started 12/5/2026 6:16:00 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\mathlib\mathlib.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\mathlib.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\mathlib.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\mathlib.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\lib\public\.\mathlib.lib ( for /f "delims=" %%A in ('attrib "..\lib\public\.\mathlib.lib"') do set valveTmpIsReadOnly="%%A"
+         ) else ( if not EXIST ..\lib\public\. mkdir ..\lib\public\. )
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" (
+             attrib -r ..\lib\public\.\mathlib.lib
+             ..\devtools\bin\gnu\touch.exe -d "1999-01-01" ..\lib\public\.\mathlib.lib
+             attrib +r ..\lib\public\.\mathlib.lib
+         )
+         if exist "..\devtools\bin\vpc.exe" "..\devtools\bin\vpc.exe" -crc2 "mathlib.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - mathlib.vpc
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\common /I..\public /I..\public\tier0 /I..\public\tier1 /I..\public\mathlib /Z7 /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _LIB /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D _DLL_EXT=.dll /D LIBNAME=mathlib /D BINK_VIDEO /D AVI_VIDEO /D WMV_VIDEO /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D MATHLIB_LIB /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\mathlib /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Fo".\Release\.\/" /Fd".\Release\.\/mathlib.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt /d2Zi+ /Gw 3dnow.cpp almostequal.cpp anorms.cpp bumpvects.cpp color_conversion.cpp halton.cpp IceKey.cpp imagequant.cpp lightdesc.cpp mathlib_base.cpp polyhedron.cpp powsse.cpp quantize.cpp randsse.cpp simdvectormatrix.cpp sparse_convolution_noise.cpp spherical.cpp sse.cpp sseconst.cpp ssenoise.cpp vector.cpp vmatrix.cpp
+         3dnow.cpp
+         almostequal.cpp
+         anorms.cpp
+         bumpvects.cpp
+         color_conversion.cpp
+         halton.cpp
+         IceKey.cpp
+         imagequant.cpp
+         lightdesc.cpp
+         mathlib_base.cpp
+         polyhedron.cpp
+         powsse.cpp
+         quantize.cpp
+         randsse.cpp
+         simdvectormatrix.cpp
+         sparse_convolution_noise.cpp
+         spherical.cpp
+         sse.cpp
+         sseconst.cpp
+         ssenoise.cpp
+         vector.cpp
+         vmatrix.cpp
+       Lib:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\Lib.exe /OUT:"..\lib\public\.\mathlib.lib" /NOLOGO /MACHINE:X86  /ignore:4221 .\Release\.\/3dnow.obj
+         .\Release\.\/almostequal.obj
+         .\Release\.\/anorms.obj
+         .\Release\.\/bumpvects.obj
+         .\Release\.\/color_conversion.obj
+         .\Release\.\/halton.obj
+         .\Release\.\/IceKey.obj
+         .\Release\.\/imagequant.obj
+         .\Release\.\/lightdesc.obj
+         .\Release\.\/mathlib_base.obj
+         .\Release\.\/polyhedron.obj
+         .\Release\.\/powsse.obj
+         .\Release\.\/quantize.obj
+         .\Release\.\/randsse.obj
+         .\Release\.\/simdvectormatrix.obj
+         .\Release\.\/sparse_convolution_noise.obj
+         .\Release\.\/spherical.obj
+         .\Release\.\/sse.obj
+         .\Release\.\/sseconst.obj
+         .\Release\.\/ssenoise.obj
+         .\Release\.\/vector.obj
+         .\Release\.\/vmatrix.obj
+         mathlib.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\lib\public\mathlib.lib
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\mathlib.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\mathlib.tlog\mathlib.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\mathlib\mathlib.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:03.50
+Build started 12/5/2026 6:16:04 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\raytrace\raytrace.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\Raytrace.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\Raytrace.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\Raytrace.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\lib\public\.\raytrace.lib ( for /f "delims=" %%A in ('attrib "..\lib\public\.\raytrace.lib"') do set valveTmpIsReadOnly="%%A"
+         ) else ( if not EXIST ..\lib\public\. mkdir ..\lib\public\. )
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" (
+             attrib -r ..\lib\public\.\raytrace.lib
+             ..\devtools\bin\gnu\touch.exe -d "1999-01-01" ..\lib\public\.\raytrace.lib
+             attrib +r ..\lib\public\.\raytrace.lib
+         )
+         if exist "..\devtools\bin\vpc.exe" "..\devtools\bin\vpc.exe" -crc2 "raytrace.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - raytrace.vpc
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\common /I..\public /I..\public\tier0 /I..\public\tier1 /I..\utils\common /Z7 /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _LIB /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D _DLL_EXT=.dll /D LIBNAME=raytrace /D BINK_VIDEO /D AVI_VIDEO /D WMV_VIDEO /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\raytrace /D _DLL_EXT=.dll /D VPCGAME=hl2 /D SOURCE1=1 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Fo".\Release\.\/" /Fd".\Release\.\/raytrace.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt /d2Zi+ /Gw raytrace.cpp trace2.cpp trace3.cpp
+         raytrace.cpp
+         trace2.cpp
+         trace3.cpp
+       Lib:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\Lib.exe /OUT:"..\lib\public\.\raytrace.lib" /NOLOGO /MACHINE:X86  /ignore:4221 .\Release\.\/raytrace.obj
+         .\Release\.\/trace2.obj
+         .\Release\.\/trace3.obj
+         raytrace.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\lib\public\raytrace.lib
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\Raytrace.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\Raytrace.tlog\Raytrace.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\raytrace\raytrace.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.39
+Build started 12/5/2026 6:16:06 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\fgdlib\fgdlib.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\Fgdlib.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\Fgdlib.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\Fgdlib.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\lib\public\.\fgdlib.lib ( for /f "delims=" %%A in ('attrib "..\lib\public\.\fgdlib.lib"') do set valveTmpIsReadOnly="%%A"
+         ) else ( if not EXIST ..\lib\public\. mkdir ..\lib\public\. )
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" (
+             attrib -r ..\lib\public\.\fgdlib.lib
+             ..\devtools\bin\gnu\touch.exe -d "1999-01-01" ..\lib\public\.\fgdlib.lib
+             attrib +r ..\lib\public\.\fgdlib.lib
+         )
+         if exist "..\devtools\bin\vpc.exe" "..\devtools\bin\vpc.exe" -crc2 "fgdlib.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - fgdlib.vpc
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\common /I..\public /I..\public\tier0 /I..\public\tier1 /I..\utils\common /Z7 /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _LIB /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D _DLL_EXT=.dll /D LIBNAME=fgdlib /D BINK_VIDEO /D AVI_VIDEO /D WMV_VIDEO /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\fgdlib /D _DLL_EXT=.dll /D VPCGAME=hl2 /D SOURCE1=1 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Fo".\Release\.\/" /Fd".\Release\.\/fgdlib.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt /d2Zi+ /Gw gamedata.cpp gdclass.cpp gdvar.cpp inputoutput.cpp wckeyvalues.cpp
+         gamedata.cpp
+         gdclass.cpp
+         gdvar.cpp
+         inputoutput.cpp
+         wckeyvalues.cpp
+       Lib:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\Lib.exe /OUT:"..\lib\public\.\fgdlib.lib" /NOLOGO /MACHINE:X86  /ignore:4221 .\Release\.\/gamedata.obj
+         .\Release\.\/gdclass.obj
+         .\Release\.\/gdvar.obj
+         .\Release\.\/inputoutput.obj
+         .\Release\.\/wckeyvalues.obj
+         fgdlib.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\lib\public\fgdlib.lib
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\Fgdlib.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\Fgdlib.tlog\Fgdlib.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\fgdlib\fgdlib.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:02.53
+Build started 12/5/2026 6:16:08 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\vbsp.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\Vbsp.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\Vbsp.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\Vbsp.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\..\..\game\bin\.\vbsp.exe for /f "delims=" %%A in ('attrib "..\..\..\game\bin\.\vbsp.exe"') do set valveTmpIsReadOnly="%%A"
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\Release\"vbsp.exe
+         if exist "..\..\devtools\bin\vpc.exe" "..\..\devtools\bin\vpc.exe" -crc2 "vbsp.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - vbsp.vpc
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /I..\common /I..\vmpi /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D EXENAME=vbsp /D _DLL_EXT=.dll /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D MACRO_MATHLIB /D PROTECTED_THINGS_DISABLE /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp /D _DLL_EXT=.dll /D VPCGAME=hl2 /D SOURCE1=1 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt  /d2Zi+ /Gw boundbox.cpp brushbsp.cpp ..\..\public\CollisionUtils.cpp csg.cpp cubemap.cpp detail.cpp detailObjects.cpp ..\..\public\disp_common.cpp disp_ivp.cpp ..\..\public\disp_powerinfo.cpp disp_vbsp.cpp faces.cpp glfile.cpp ivp.cpp leakfile.cpp ..\..\public\loadcmdline.cpp ..\..\public\lumpfiles.cpp manifest.cpp map.cpp materialpatch.cpp materialsub.cpp ..\..\public\tier0\memoverride.cpp ..\common\mstristrip.cpp nodraw.cpp normals.cpp overlay.cpp ..\common\physdll.cpp portals.cpp prtfile.cpp ..\..\public\ScratchPad3D.cpp ..\common\scratchpad_helpers.cpp StaticProp.cpp textures.cpp tree.cpp ..\common\utilmatlib.cpp vbsp.cpp worldvertextransitionfixup.cpp writebsp.cpp ..\..\public\zip_utils.cpp ..\common\bsplib.cpp ..\..\public\builddisp.cpp ..\..\public\ChunkFile.cpp ..\common\cmdlib.cpp ..\..\public\filesystem_helpers.cpp ..\..\public\filesystem_init.cpp ..\common\filesystem_tools.cpp ..\common\map_shared.cpp ..\common\pacifier.cpp ..\common\polylib.cpp ..\common\scriplib.cpp ..\common\threads.cpp ..\common\tools_minidump.cpp
+         boundbox.cpp
+         brushbsp.cpp
+         CollisionUtils.cpp
+         csg.cpp
+         cubemap.cpp
+         detail.cpp
+         detailObjects.cpp
+         disp_common.cpp
+         disp_ivp.cpp
+         disp_powerinfo.cpp
+         disp_vbsp.cpp
+         faces.cpp
+         glfile.cpp
+         ivp.cpp
+         leakfile.cpp
+         loadcmdline.cpp
+         lumpfiles.cpp
+         manifest.cpp
+         map.cpp
+         materialpatch.cpp
+         materialsub.cpp
+         memoverride.cpp
+         mstristrip.cpp
+         nodraw.cpp
+         normals.cpp
+         overlay.cpp
+         physdll.cpp
+         portals.cpp
+         prtfile.cpp
+         ScratchPad3D.cpp
+         scratchpad_helpers.cpp
+         StaticProp.cpp
+         textures.cpp
+         tree.cpp
+         utilmatlib.cpp
+         vbsp.cpp
+         worldvertextransitionfixup.cpp
+         writebsp.cpp
+         zip_utils.cpp
+         bsplib.cpp
+         builddisp.cpp
+         ChunkFile.cpp
+         cmdlib.cpp
+         filesystem_helpers.cpp
+         filesystem_init.cpp
+         filesystem_tools.cpp
+         map_shared.cpp
+         pacifier.cpp
+         polylib.cpp
+         scriplib.cpp
+         threads.cpp
+         tools_minidump.cpp
+       Link:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\link.exe /ERRORREPORT:PROMPT /OUT:".\Release\.\\vbsp.exe" /INCREMENTAL:NO /NOLOGO shell32.lib user32.lib advapi32.lib gdi32.lib comdlg32.lib ole32.lib ws2_32.lib odbc32.lib odbccp32.lib winmm.lib legacy_stdio_definitions.lib /NODEFAULTLIB:libc /NODEFAULTLIB:libcd /NODEFAULTLIB:libcmtd /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG /PDB:".\Release\.\/vbsp.pdb" /SUBSYSTEM:CONSOLE /LARGEADDRESSAWARE /OPT:REF /OPT:NOICF /TLBID:1 /DYNAMICBASE:NO /NXCOMPAT /IMPLIB:".\Release\.\vbsp.lib" /MACHINE:X86 /SAFESEH:NO /NXCOMPAT /ignore:4221 .\Release\.\/boundbox.obj
+         .\Release\.\/brushbsp.obj
+         .\Release\.\/CollisionUtils.obj
+         .\Release\.\/csg.obj
+         .\Release\.\/cubemap.obj
+         .\Release\.\/detail.obj
+         .\Release\.\/detailObjects.obj
+         .\Release\.\/disp_common.obj
+         .\Release\.\/disp_ivp.obj
+         .\Release\.\/disp_powerinfo.obj
+         .\Release\.\/disp_vbsp.obj
+         .\Release\.\/faces.obj
+         .\Release\.\/glfile.obj
+         .\Release\.\/ivp.obj
+         .\Release\.\/leakfile.obj
+         .\Release\.\/loadcmdline.obj
+         .\Release\.\/lumpfiles.obj
+         .\Release\.\/manifest.obj
+         .\Release\.\/map.obj
+         .\Release\.\/materialpatch.obj
+         .\Release\.\/materialsub.obj
+         .\Release\.\/memoverride.obj
+         .\Release\.\/mstristrip.obj
+         .\Release\.\/nodraw.obj
+         .\Release\.\/normals.obj
+         .\Release\.\/overlay.obj
+         .\Release\.\/physdll.obj
+         .\Release\.\/portals.obj
+         .\Release\.\/prtfile.obj
+         .\Release\.\/ScratchPad3D.obj
+         .\Release\.\/scratchpad_helpers.obj
+         .\Release\.\/StaticProp.obj
+         .\Release\.\/textures.obj
+         .\Release\.\/tree.obj
+         .\Release\.\/utilmatlib.obj
+         .\Release\.\/vbsp.obj
+         .\Release\.\/worldvertextransitionfixup.obj
+         .\Release\.\/writebsp.obj
+         .\Release\.\/zip_utils.obj
+         .\Release\.\/bsplib.obj
+         .\Release\.\/builddisp.obj
+         .\Release\.\/ChunkFile.obj
+         .\Release\.\/cmdlib.obj
+         .\Release\.\/filesystem_helpers.obj
+         .\Release\.\/filesystem_init.obj
+         .\Release\.\/filesystem_tools.obj
+         .\Release\.\/map_shared.obj
+         .\Release\.\/pacifier.obj
+         .\Release\.\/polylib.obj
+         .\Release\.\/scriplib.obj
+         .\Release\.\/threads.obj
+         .\Release\.\/tools_minidump.obj
+         ..\..\lib\public\bitmap.lib
+         ..\..\lib\public\fgdlib.lib
+         ..\..\lib\public\mathlib.lib
+         ..\..\lib\public\tier0.lib
+         ..\..\lib\public\tier1.lib
+         ..\..\lib\public\tier2.lib
+         ..\..\lib\public\vstdlib.lib
+         ..\..\lib\public\vtf.lib
+            Creating library .\Release\.\vbsp.lib and object .\Release\.\vbsp.exp
+         vbsp.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\Release\vbsp.exe
+       PostBuildEvent:
+         Publishing to ..\..\..\game\bin\.
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\Release\"vbsp.exe ..\..\..\game\bin\.\vbsp.exe >nul
+         if ERRORLEVEL 1 goto BuildEventFailed
+         if exist "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\Release\"vbsp.map copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\Release\"vbsp.map ..\..\..\game\bin\.\vbsp.map >nul
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\Release\"vbsp.pdb ..\..\..\game\bin\.\vbsp.pdb >nul
+         if ERRORLEVEL 1 goto BuildEventFailed
+         goto BuildEventOK
+         :BuildEventFailed
+         echo *** ERROR! PostBuildStep FAILED for Vbsp! EXE or DLL is probably running. ***
+         del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\Release\"vbsp.exe
+         exit 1
+         :BuildEventOK
+         
+         :VCEnd
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\Vbsp.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\Vbsp.tlog\Vbsp.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vbsp\vbsp.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:21.13
+Build started 12/5/2026 6:16:30 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\vvis_dll.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\Vvis_dll.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\Vvis_dll.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\Vvis_dll.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\..\..\game\bin\.\vvis_dll.dll for /f "delims=" %%A in ('attrib "..\..\..\game\bin\.\vvis_dll.dll"') do set valveTmpIsReadOnly="%%A"
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\Release\"vvis_dll.dll
+         if exist "..\..\devtools\bin\vpc.exe" "..\..\devtools\bin\vpc.exe" -crc2 "vvis_dll.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - vvis_dll.vpc
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /I..\common /I..\vmpi /I..\vmpi\mysql\include /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _USRDLL /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _WINDLL /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D _DLL_EXT=.dll /D DLLNAME=vvis_dll /D BINK_VIDEO /D AVI_VIDEO /D WMV_VIDEO /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D MPI /D PROTECTED_THINGS_DISABLE /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt /Zm200 /d2Zi+ /Gw ..\common\bsplib.cpp ..\common\cmdlib.cpp ..\..\public\collisionutils.cpp ..\..\public\filesystem_helpers.cpp flow.cpp ..\..\public\loadcmdline.cpp ..\..\public\lumpfiles.cpp ..\common\mpi_stats.cpp mpivis.cpp ..\common\MySqlDatabase.cpp ..\common\pacifier.cpp ..\..\public\scratchpad3d.cpp ..\common\scratchpad_helpers.cpp ..\common\scriplib.cpp ..\common\threads.cpp ..\common\tools_minidump.cpp ..\common\vmpi_tools_shared.cpp vvis.cpp WaterDist.cpp ..\..\public\zip_utils.cpp
+         bsplib.cpp
+         cmdlib.cpp
+         collisionutils.cpp
+         filesystem_helpers.cpp
+         flow.cpp
+         loadcmdline.cpp
+         lumpfiles.cpp
+         mpi_stats.cpp
+         mpivis.cpp
+         MySqlDatabase.cpp
+         pacifier.cpp
+         scratchpad3d.cpp
+         scratchpad_helpers.cpp
+         scriplib.cpp
+         threads.cpp
+         tools_minidump.cpp
+         vmpi_tools_shared.cpp
+         vvis.cpp
+         WaterDist.cpp
+         zip_utils.cpp
+       Link:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\link.exe /ERRORREPORT:PROMPT /OUT:".\Release\.\\vvis_dll.dll" /INCREMENTAL:NO /NOLOGO /LIBPATH:..\..\lib\common\. /LIBPATH:..\..\lib\public\. shell32.lib user32.lib advapi32.lib gdi32.lib comdlg32.lib ole32.lib odbc32.lib odbccp32.lib ws2_32.lib legacy_stdio_definitions.lib /NODEFAULTLIB:libc /NODEFAULTLIB:libcd /NODEFAULTLIB:libcmtd /MANIFEST:NO /DEBUG /PDB:".\Release\.\/vvis_dll.pdb" /SUBSYSTEM:WINDOWS /OPT:REF /OPT:NOICF /TLBID:1 /DYNAMICBASE:NO /NXCOMPAT /IMPLIB:".\Release\.\vvis_dll.lib" /MACHINE:X86 /SAFESEH:NO  /ignore:4221 /DLL .\Release\.\/bsplib.obj
+         .\Release\.\/cmdlib.obj
+         .\Release\.\/collisionutils.obj
+         .\Release\.\/filesystem_helpers.obj
+         .\Release\.\/flow.obj
+         .\Release\.\/loadcmdline.obj
+         .\Release\.\/lumpfiles.obj
+         .\Release\.\/mpi_stats.obj
+         .\Release\.\/mpivis.obj
+         .\Release\.\/MySqlDatabase.obj
+         .\Release\.\/pacifier.obj
+         .\Release\.\/scratchpad3d.obj
+         .\Release\.\/scratchpad_helpers.obj
+         .\Release\.\/scriplib.obj
+         .\Release\.\/threads.obj
+         .\Release\.\/tools_minidump.obj
+         .\Release\.\/vmpi_tools_shared.obj
+         .\Release\.\/vvis.obj
+         .\Release\.\/WaterDist.obj
+         .\Release\.\/zip_utils.obj
+         ..\..\lib\public\mathlib.lib
+         ..\..\lib\public\tier0.lib
+         ..\..\lib\public\tier1.lib
+         ..\..\lib\public\tier2.lib
+         ..\..\lib\public\vmpi.lib
+         ..\..\lib\public\vstdlib.lib
+            Creating library .\Release\.\vvis_dll.lib and object .\Release\.\vvis_dll.exp
+         vvis_dll.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\Release\vvis_dll.dll
+       PostBuildEvent:
+         Publishing to ..\..\..\game\bin\.
+         if not exist "..\..\..\game\bin\." mkdir "..\..\..\game\bin\."
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\Release\vvis_dll.dll" "..\..\..\game\bin\.\vvis_dll.dll"
+         if ERRORLEVEL 1 goto BuildEventFailed
+         if exist "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\Release\vvis_dll.map" copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\Release\vvis_dll.map" ..\..\..\game\bin\.\vvis_dll.map
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\Release\vvis_dll.pdb" ..\..\..\game\bin\.\vvis_dll.pdb
+         if ERRORLEVEL 1 goto BuildEventFailed
+         goto BuildEventOK
+         :BuildEventFailed
+         echo *** ERROR! PostBuildStep FAILED for Vvis_dll! EXE or DLL is probably running. ***
+         del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\Release\vvis_dll.dll"
+         exit 1
+         :BuildEventOK
+         
+         :VCEnd
+                 1 file(s) copied.
+                 1 file(s) copied.
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\Vvis_dll.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\Vvis_dll.tlog\Vvis_dll.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis\vvis_dll.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:07.32
+Build started 12/5/2026 6:16:37 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\vvis_launcher.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\Vvis_launcher.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\Vvis_launcher.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\Vvis_launcher.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\..\..\game\bin\.\vvis.exe for /f "delims=" %%A in ('attrib "..\..\..\game\bin\.\vvis.exe"') do set valveTmpIsReadOnly="%%A"
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Release\"vvis.exe
+         if exist "..\..\devtools\bin\vpc.exe" "..\..\devtools\bin\vpc.exe" -crc2 "vvis_launcher.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - vvis_launcher.vpc
+       MakeDirsForCl:
+         Creating directory "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Debug".
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /I..\common /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D EXENAME=vvis /D _DLL_EXT=.dll /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Yc"stdafx.h" /Fp"Debug/vvis_launcher.pch" /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt  /d2Zi+ /Gw StdAfx.cpp
+         StdAfx.cpp
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /I..\common /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D EXENAME=vvis /D _DLL_EXT=.dll /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt  /d2Zi+ /Gw ..\..\public\tier0\memoverride.cpp
+         memoverride.cpp
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /I..\common /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D EXENAME=vvis /D _DLL_EXT=.dll /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Yu"stdafx.h" /Fp"Debug/vvis_launcher.pch" /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt  /d2Zi+ /Gw vvis_launcher.cpp
+         vvis_launcher.cpp
+       Link:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\link.exe /ERRORREPORT:PROMPT /OUT:".\Release\.\\vvis.exe" /INCREMENTAL:NO /NOLOGO shell32.lib user32.lib advapi32.lib gdi32.lib comdlg32.lib ole32.lib legacy_stdio_definitions.lib /NODEFAULTLIB:libc /NODEFAULTLIB:libcd /NODEFAULTLIB:libcmtd /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG /PDB:".\Release\.\/vvis.pdb" /SUBSYSTEM:CONSOLE /STACK:"4194304" /LARGEADDRESSAWARE /OPT:REF /OPT:NOICF /TLBID:1 /DYNAMICBASE:NO /NXCOMPAT /IMPLIB:".\Release\.\vvis.lib" /MACHINE:X86 /SAFESEH:NO /NXCOMPAT /ignore:4221 .\Release\.\/memoverride.obj
+         .\Release\.\/StdAfx.obj
+         .\Release\.\/vvis_launcher.obj
+         ..\..\lib\public\tier0.lib
+         ..\..\lib\public\tier1.lib
+         ..\..\lib\public\vstdlib.lib
+            Creating library .\Release\.\vvis.lib and object .\Release\.\vvis.exp
+         vvis_launcher.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Release\vvis.exe
+       PostBuildEvent:
+         Publishing to ..\..\..\game\bin\.
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Release\"vvis.exe ..\..\..\game\bin\.\vvis.exe >nul
+         if ERRORLEVEL 1 goto BuildEventFailed
+         if exist "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Release\"vvis.map copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Release\"vvis.map ..\..\..\game\bin\.\vvis.map >nul
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Release\"vvis.pdb ..\..\..\game\bin\.\vvis.pdb >nul
+         if ERRORLEVEL 1 goto BuildEventFailed
+         goto BuildEventOK
+         :BuildEventFailed
+         echo *** ERROR! PostBuildStep FAILED for Vvis_launcher! EXE or DLL is probably running. ***
+         del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\Release\"vvis.exe
+         exit 1
+         :BuildEventOK
+         
+         :VCEnd
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\Vvis_launcher.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\Vvis_launcher.tlog\Vvis_launcher.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vvis_launcher\vvis_launcher.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:02.29
+Build started 12/5/2026 6:16:39 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\vrad_dll.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\Vrad_dll.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\Vrad_dll.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\Vrad_dll.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\..\..\game\bin\.\vrad_dll.dll for /f "delims=" %%A in ('attrib "..\..\..\game\bin\.\vrad_dll.dll"') do set valveTmpIsReadOnly="%%A"
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\Release\"vrad_dll.dll
+         if exist "..\..\devtools\bin\vpc.exe" "..\..\devtools\bin\vpc.exe" -crc2 "vrad_dll.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - vrad_dll.vpc
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /I..\common /I..\vmpi /I..\vmpi\mysql\mysqlpp\include /I..\vmpi\mysql\include /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _USRDLL /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _WINDLL /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D _DLL_EXT=.dll /D DLLNAME=vrad_dll /D BINK_VIDEO /D AVI_VIDEO /D WMV_VIDEO /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D MPI /D PROTECTED_THINGS_DISABLE /D VRAD /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt /Zm200 /d2Zi+ /Gw ..\..\public\BSPTreeData.cpp ..\..\public\disp_common.cpp ..\..\public\disp_powerinfo.cpp disp_vrad.cpp imagepacker.cpp incremental.cpp leaf_ambient_lighting.cpp lightmap.cpp ..\..\public\loadcmdline.cpp ..\..\public\lumpfiles.cpp macro_texture.cpp ..\..\public\tier0\memoverride.cpp ..\common\mpi_stats.cpp mpivrad.cpp ..\common\MySqlDatabase.cpp ..\common\pacifier.cpp ..\common\physdll.cpp radial.cpp SampleHash.cpp trace.cpp ..\common\utilmatlib.cpp vismat.cpp ..\common\vmpi_tools_shared.cpp vrad.cpp VRAD_DispColl.cpp VradDetailProps.cpp VRadDisps.cpp vraddll.cpp VRadStaticProps.cpp ..\..\public\zip_utils.cpp ..\common\bsplib.cpp ..\..\public\builddisp.cpp ..\..\public\ChunkFile.cpp ..\common\cmdlib.cpp ..\..\public\DispColl_Common.cpp ..\common\map_shared.cpp ..\common\polylib.cpp ..\common\scriplib.cpp ..\common\threads.cpp ..\common\tools_minidump.cpp ..\..\public\CollisionUtils.cpp ..\..\public\filesystem_helpers.cpp ..\..\public\ScratchPad3D.cpp ..\..\public\ScratchPadUtils.cpp
+         BSPTreeData.cpp
+         disp_common.cpp
+         disp_powerinfo.cpp
+         disp_vrad.cpp
+         imagepacker.cpp
+         incremental.cpp
+         leaf_ambient_lighting.cpp
+         lightmap.cpp
+         loadcmdline.cpp
+         lumpfiles.cpp
+         macro_texture.cpp
+         memoverride.cpp
+         mpi_stats.cpp
+         mpivrad.cpp
+         MySqlDatabase.cpp
+         pacifier.cpp
+         physdll.cpp
+         radial.cpp
+         SampleHash.cpp
+         trace.cpp
+         utilmatlib.cpp
+         vismat.cpp
+         vmpi_tools_shared.cpp
+         vrad.cpp
+         VRAD_DispColl.cpp
+         VradDetailProps.cpp
+         VRadDisps.cpp
+         vraddll.cpp
+         VRadStaticProps.cpp
+         zip_utils.cpp
+         bsplib.cpp
+         builddisp.cpp
+         ChunkFile.cpp
+         cmdlib.cpp
+         DispColl_Common.cpp
+         map_shared.cpp
+         polylib.cpp
+         scriplib.cpp
+         threads.cpp
+         tools_minidump.cpp
+         CollisionUtils.cpp
+         filesystem_helpers.cpp
+         ScratchPad3D.cpp
+         ScratchPadUtils.cpp
+       Link:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\link.exe /ERRORREPORT:PROMPT /OUT:".\Release\.\\vrad_dll.dll" /INCREMENTAL:NO /NOLOGO /LIBPATH:..\..\lib\common\. /LIBPATH:..\..\lib\public\. shell32.lib user32.lib advapi32.lib gdi32.lib comdlg32.lib ole32.lib ws2_32.lib legacy_stdio_definitions.lib /NODEFAULTLIB:libc /NODEFAULTLIB:libcd /NODEFAULTLIB:libcmtd /MANIFEST:NO /DEBUG /PDB:".\Release\.\/vrad_dll.pdb" /SUBSYSTEM:WINDOWS /OPT:REF /OPT:NOICF /TLBID:1 /DYNAMICBASE:NO /NXCOMPAT /IMPLIB:".\Release\.\vrad_dll.lib" /MACHINE:X86 /SAFESEH:NO  /ignore:4221 /DLL .\Release\.\/BSPTreeData.obj
+         .\Release\.\/disp_common.obj
+         .\Release\.\/disp_powerinfo.obj
+         .\Release\.\/disp_vrad.obj
+         .\Release\.\/imagepacker.obj
+         .\Release\.\/incremental.obj
+         .\Release\.\/leaf_ambient_lighting.obj
+         .\Release\.\/lightmap.obj
+         .\Release\.\/loadcmdline.obj
+         .\Release\.\/lumpfiles.obj
+         .\Release\.\/macro_texture.obj
+         .\Release\.\/memoverride.obj
+         .\Release\.\/mpi_stats.obj
+         .\Release\.\/mpivrad.obj
+         .\Release\.\/MySqlDatabase.obj
+         .\Release\.\/pacifier.obj
+         .\Release\.\/physdll.obj
+         .\Release\.\/radial.obj
+         .\Release\.\/SampleHash.obj
+         .\Release\.\/trace.obj
+         .\Release\.\/utilmatlib.obj
+         .\Release\.\/vismat.obj
+         .\Release\.\/vmpi_tools_shared.obj
+         .\Release\.\/vrad.obj
+         .\Release\.\/VRAD_DispColl.obj
+         .\Release\.\/VradDetailProps.obj
+         .\Release\.\/VRadDisps.obj
+         .\Release\.\/vraddll.obj
+         .\Release\.\/VRadStaticProps.obj
+         .\Release\.\/zip_utils.obj
+         .\Release\.\/bsplib.obj
+         .\Release\.\/builddisp.obj
+         .\Release\.\/ChunkFile.obj
+         .\Release\.\/cmdlib.obj
+         .\Release\.\/DispColl_Common.obj
+         .\Release\.\/map_shared.obj
+         .\Release\.\/polylib.obj
+         .\Release\.\/scriplib.obj
+         .\Release\.\/threads.obj
+         .\Release\.\/tools_minidump.obj
+         .\Release\.\/CollisionUtils.obj
+         .\Release\.\/filesystem_helpers.obj
+         .\Release\.\/ScratchPad3D.obj
+         .\Release\.\/ScratchPadUtils.obj
+         ..\..\lib\public\bitmap.lib
+         ..\..\lib\public\mathlib.lib
+         ..\..\lib\public\raytrace.lib
+         ..\..\lib\public\tier0.lib
+         ..\..\lib\public\tier1.lib
+         ..\..\lib\public\tier2.lib
+         ..\..\lib\public\vmpi.lib
+         ..\..\lib\public\vstdlib.lib
+         ..\..\lib\public\vtf.lib
+            Creating library .\Release\.\vrad_dll.lib and object .\Release\.\vrad_dll.exp
+         vrad_dll.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\Release\vrad_dll.dll
+       PostBuildEvent:
+         Publishing to ..\..\..\game\bin\.
+         if not exist "..\..\..\game\bin\." mkdir "..\..\..\game\bin\."
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\Release\vrad_dll.dll" "..\..\..\game\bin\.\vrad_dll.dll"
+         if ERRORLEVEL 1 goto BuildEventFailed
+         if exist "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\Release\vrad_dll.map" copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\Release\vrad_dll.map" ..\..\..\game\bin\.\vrad_dll.map
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\Release\vrad_dll.pdb" ..\..\..\game\bin\.\vrad_dll.pdb
+         if ERRORLEVEL 1 goto BuildEventFailed
+         goto BuildEventOK
+         :BuildEventFailed
+         echo *** ERROR! PostBuildStep FAILED for Vrad_dll! EXE or DLL is probably running. ***
+         del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\Release\vrad_dll.dll"
+         exit 1
+         :BuildEventOK
+         
+         :VCEnd
+                 1 file(s) copied.
+                 1 file(s) copied.
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\Vrad_dll.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\Vrad_dll.tlog\Vrad_dll.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad\vrad_dll.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:16.60
+Build started 12/5/2026 6:16:56 AM.
+Logging verbosity is set to: Normal.
+     1>Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\vrad_launcher.vcxproj" on node 1 (default targets).
+     1>PrepareForBuild:
+         Creating directory ".\Release\.\".
+         Structured output is enabled. The formatting of compiler diagnostics will reflect the error hierarchy. See https://aka.ms/cpp/structured-output for more details.
+         Creating directory ".\Release\.\Vrad_launcher.tlog\".
+       InitializeBuildStatus:
+         Creating ".\Release\.\Vrad_launcher.tlog\unsuccessfulbuild" because "AlwaysCreate" was specified.
+         Touching ".\Release\.\Vrad_launcher.tlog\unsuccessfulbuild".
+       PreBuildEvent:
+         if EXIST ..\..\..\game\bin\.\vrad.exe for /f "delims=" %%A in ('attrib "..\..\..\game\bin\.\vrad.exe"') do set valveTmpIsReadOnly="%%A"
+         set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+         if "%valveTmpIsReadOnlyLetter%"=="R" del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Release\"vrad.exe
+         if exist "..\..\devtools\bin\vpc.exe" "..\..\devtools\bin\vpc.exe" -crc2 "vrad_launcher.vcxproj"
+         if ERRORLEVEL 1 exit /b 1
+         
+         :VCEnd
+       CustomBuild:
+         Running VPC CRC Check - vrad_launcher.vpc
+       MakeDirsForCl:
+         Creating directory "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Debug".
+       ClCompile:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D EXENAME=vrad /D _DLL_EXT=.dll /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Yc"stdafx.h" /Fp"Debug/vrad_launcher.pch" /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt  /d2Zi+ /Gw StdAfx.cpp
+         StdAfx.cpp
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\CL.exe /c /I..\..\common /I..\..\public /I..\..\public\tier0 /I..\..\public\tier1 /Zi /nologo /W4 /WX /diagnostics:column /MP /O2 /Ob2 /Oi /Ot /Oy- /D VPC /D RAD_TELEMETRY_DISABLED /D WIN32 /D _WIN32 /D NDEBUG /D _WINDOWS /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /D _ALLOW_RUNTIME_LIBRARY_MISMATCH /D _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH /D _ALLOW_MSC_VER_MISMATCH /D _MBCS /D COMPILER_MSVC32 /D COMPILER_MSVC32 /D COMPILER_MSVC /D EXENAME=vrad /D _DLL_EXT=.dll /D DEV_BUILD /D FRAME_POINTER_OMISSION_DISABLED /D _EXTERNAL_DLL_EXT=.dll /D VPCGAMECAPS=HL2 /D PROJECTDIR=D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher /D _DLL_EXT=.dll /D SOURCE1=1 /D VPCGAME=hl2 /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /openmp- /Yu"stdafx.h" /Fp"Debug/vrad_launcher.pch" /Fo".\Release\.\/" /Fd".\Release\.\/vc143.pdb" /external:W4 /Gd /TP /wd4316 /wd4456 /wd4457 /wd4458 /wd4459 /wd4838 /wd5205 /wd4722 /analyze- /FC /errorReport:prompt  /d2Zi+ /Gw vrad_launcher.cpp
+         vrad_launcher.cpp
+       Link:
+         C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC\14.44.35207\bin\HostX86\x86\link.exe /ERRORREPORT:PROMPT /OUT:".\Release\.\\vrad.exe" /INCREMENTAL:NO /NOLOGO shell32.lib user32.lib advapi32.lib gdi32.lib comdlg32.lib ole32.lib legacy_stdio_definitions.lib /NODEFAULTLIB:libc /NODEFAULTLIB:libcd /NODEFAULTLIB:libcmtd /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG /PDB:".\Release\.\/vrad.pdb" /SUBSYSTEM:CONSOLE /LARGEADDRESSAWARE /OPT:REF /OPT:NOICF /TLBID:1 /DYNAMICBASE:NO /NXCOMPAT /IMPLIB:".\Release\.\vrad.lib" /MACHINE:X86 /SAFESEH:NO /NXCOMPAT /ignore:4221 .\Release\.\/StdAfx.obj
+         .\Release\.\/vrad_launcher.obj
+         ..\..\lib\public\tier0.lib
+         ..\..\lib\public\tier1.lib
+         ..\..\lib\public\vstdlib.lib
+            Creating library .\Release\.\vrad.lib and object .\Release\.\vrad.exp
+         vrad_launcher.vcxproj -> D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Release\vrad.exe
+       PostBuildEvent:
+         Publishing to ..\..\..\game\bin\.
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Release\"vrad.exe ..\..\..\game\bin\.\vrad.exe >nul
+         if ERRORLEVEL 1 goto BuildEventFailed
+         if exist "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Release\"vrad.map copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Release\"vrad.map ..\..\..\game\bin\.\vrad.map >nul
+         copy "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Release\"vrad.pdb ..\..\..\game\bin\.\vrad.pdb >nul
+         if ERRORLEVEL 1 goto BuildEventFailed
+         goto BuildEventOK
+         :BuildEventFailed
+         echo *** ERROR! PostBuildStep FAILED for Vrad_launcher! EXE or DLL is probably running. ***
+         del /q "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\Release\"vrad.exe
+         exit 1
+         :BuildEventOK
+         
+         :VCEnd
+       FinalizeBuildStatus:
+         Deleting file ".\Release\.\Vrad_launcher.tlog\unsuccessfulbuild".
+         Touching ".\Release\.\Vrad_launcher.tlog\Vrad_launcher.lastbuildstate".
+     1>Done Building Project "D:\a\oldsourcetools\oldsourcetools\sdk\src\utils\vrad_launcher\vrad_launcher.vcxproj" (default targets).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.65

@@ -1,0 +1,91 @@
+OLD SOURCE COMPILERS (32-BIT)
+=============================
+
+Valve's 32-bit vbsp, vvis and vrad from their Source SDK 2013 Singleplayer code (the code
+Source SDK Base 2013 Singleplayer runs), changed to write maps in the Old Source format.
+They are built like Valve's own 32-bit compilers (like the CS:S and CS:GO ones), not like
+the 64-bit ones. When they run they show:
+    Valve Software - vbsp.exe (Dec 5 2026, Old Source format)
+
+INSTALLING
+1. Open ...\steamapps\common\Source SDK Base 2013 Singleplayer\bin (it has Valve's 32-bit
+   engine files these compilers run with: tier0.dll, vstdlib.dll, filesystem_stdio.dll,
+   vphysics.dll, materialsystem.dll and the others).
+2. If vbsp.exe, vvis.exe, vvis_dll.dll, vrad.exe or vrad_dll.dll is already there, move it
+   into a new folder "valve_original" (to keep Valve's).
+3. Copy the five files from here into that bin folder.
+4. In Old Source Port Tool > Compile map, choose that bin folder as the compilers folder.
+   "Turn maps from newer compilers into the Old Source format" can stay ticked: with these
+   compilers it finds nothing to change. The 4 GB copies aren't needed: these compilers can
+   already use 4 GB of memory on 64-bit Windows.
+
+The compilers have to sit in that bin folder: they run with the engine files there and find
+the base content (the hl2 folder) next to it. If a Steam update ever puts Valve's files back,
+copy the five files again.
+
+WHAT IS DIFFERENT FROM VALVE'S COMPILERS
+- vvis: faster, with the same result (see FASTER VVIS below).
+- vrad: ambient occlusion (-ao) and light bouncing off static props (-propbounce), see
+  below. Light for models (leaf ambient lighting) is written as one light cube per leaf,
+  like the Old Source compilers; it reads static props of version 4, 5, 6 and 10; maps
+  without HDR lighting lose the HDR default cubemaps.
+- vbsp: static props are written as version 5; default cubemaps as VTF 7.2.
+- All three: no face ids, displacement collision lump or overlay fades (newer engine only);
+  no hammerid / mapversion entity keys; the newer "no shadows" face bit and overlay render
+  order are cleared.
+
+FASTER VVIS
+vvis works out, for every portal, which other portals can be seen through it. It does the
+same work as Valve's vvis, in the same order and with the same math, and gives the same
+visibility, with less work:
+- the separating planes it clips portals with are made once for all the portals of a leaf
+  instead of again for each one (the same planes, used in the same order);
+- the "might see" bits are combined 16 bytes at a time, and only where they can be set;
+- at the end, when no portals are left to hand out, the threads that are done help the ones
+  still working on the hardest portals instead of waiting.
+Each thread also gets 4 MB of stack instead of 1 MB, so maps with very long chains of
+portals don't crash it.
+
+It was checked against Valve's vvis built with the same compiler and settings, one thread
+each, on public Source maps: every portal's visibility was the same, bit for bit, and it was
+about 1.5 to 1.8 times faster. With several threads, Valve's vvis doesn't give exactly the
+same result from run to run: portals that other threads have already finished let it skip
+work, and which ones are finished depends on timing. That moves a cluster pair or two, and
+the faster vvis behaves the same way. vvis's options are unchanged.
+
+AMBIENT OCCLUSION (vrad -ao)
+Bounced light gets darker where other surfaces are close around a point: in corners, under
+tables and overhangs, around the feet of props and walls. It is baked into the lightmaps and
+into static prop lighting (-StaticPropLighting), so the game shows it as it is. Direct light
+keeps its own shadows and isn't changed. Add to vrad's line:
+    -ao              ambient occlusion on
+    -aoscale #       strength, 0 to 1 (default 1)
+    -aoradius #      how far around a point surfaces darken it, in units (default 64;
+                     96 or more for a stronger, wider effect)
+    -aosamples #     rays per point (default 32; more is smoother and slower)
+Use it with -StaticPropPolys, so props darken by their shape and not their collision
+model. It makes vrad slower (a few rays more for every lightmap pixel and prop vertex).
+
+LIGHT BOUNCING OFF STATIC PROPS (vrad -propbounce)
+Valve's vrad bounces light only between brush faces and displacements: static props block
+bounced light but never send any back. With -propbounce, the light that reaches a prop
+(lights, the sun, the sky) bounces off it into the world, in its textures' colour: a red
+crate in the sun tints the floor and wall next to it, a bright prop lights up a dark corner.
+It joins the first bounce, so the later bounces carry it on. Add to vrad's line:
+    -propbounce             light bounces off static props
+    -propbouncescale #      how much light they bounce (default 1, as world surfaces)
+    -propbouncesamples #    rays per patch (default 64; more is smoother and slower)
+A prop's colour is the reflectivity in its textures' VTF headers (the same value world
+textures bounce light with), for the prop's skin. vrad prints the props whose textures it
+can't find; those don't bounce light. Props that don't cast shadows (disableshadows) don't
+bounce light either. Use it with -StaticPropPolys, so the light comes off the props' shape
+and not their collision model.
+
+With -textureshadows, the rays of -ao and -propbounce go through the see-through parts of
+the props that cast texture shadows (leaves, fences), as the shadows do.
+
+Everything else is Valve's code, built with Visual Studio 2022 for 32-bit Windows (with the
+build fixes the 2013 code needs for it).
+
+Changes for the Old Source format: ExR - made by Claude
+Valve's code: Copyright (c) Valve Corporation, under the SOURCE 1 SDK LICENSE (LICENSE).
