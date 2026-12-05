@@ -95,6 +95,10 @@ public:
 	// iterate all the instanced static props and compute their vertex lighting
 	void ComputeLighting( int iThread );
 
+	// Old Source compilers: light bouncing off static props (-propbounce)
+	void PrepareBounce();
+	bool GetBounceRadiance( int nProp, const Vector &pos, const Vector &normal, int iThread, Vector &radiance );
+
 private:
 	// VMPI stuff.
 	static void VMPI_ProcessStaticProp_Static( int iThread, uint64 iStaticProp, MessageBuffer *pBuf );
@@ -147,6 +151,7 @@ private:
 		CUtlVector<MeshData_t>	m_MeshData;
 		int                     m_Flags;
 		bool					m_bLightingOriginValid;
+		int						m_Skin;				// Old Source compilers: for -propbounce
 	};
 
 	// Enumeration context
@@ -161,6 +166,10 @@ private:
 	CUtlVector <CStaticProp>		m_StaticProps;
 
 	bool m_bIgnoreStaticPropTrace;
+
+	// Old Source compilers: the colour each prop reflects (-propbounce); 0 = it doesn't
+	CUtlVector<Vector>				m_BounceReflectivity;
+	Vector ModelReflectivity( studiohdr_t *pHdr, int skin, bool &bFound );
 
 	void ComputeLighting( CStaticProp &prop, int iThread, int prop_index, CComputeStaticPropLightingResults *pResults );
 	void ApplyLightingToStaticProp( CStaticProp &prop, const CComputeStaticPropLightingResults *pResults );
@@ -946,6 +955,7 @@ void CVradStaticPropMgr::UnserializeModels( CUtlBuffer& buf, int version )
 		m_StaticProps[i].m_ModelIdx = lump.m_PropType;
 		m_StaticProps[i].m_Handle = TREEDATA_INVALID_HANDLE;
 		m_StaticProps[i].m_Flags = lump.m_Flags;
+		m_StaticProps[i].m_Skin = lump.m_Skin;
 	}
 }
 
@@ -2003,4 +2013,263 @@ const vertexFileHeader_t * mstudiomodel_t::CacheVertexData( void *pModelData )
 
 	pActiveStudioHdr->pVertexBase = (void*)pVvdHdr;
 	return pVvdHdr;
+}
+
+
+//-----------------------------------------------------------------------------
+// Old Source compilers: light bouncing off static props (-propbounce)
+//
+// A prop reflects the direct light that reaches it (lights, the sun, the sky's ambient light)
+// in the colour of its textures: the reflectivity in the VTF's header (its average colour, the
+// same value world surfaces bounce light with), for the prop's skin, weighted by how many
+// vertices each material has. vrad.cpp (ComputePropBounce) traces rays from every patch and
+// adds what the props they hit send back into the first bounce.
+//-----------------------------------------------------------------------------
+
+// the reflectivity of a texture: the VTF header's (all VTF versions keep it at byte 32)
+static bool TextureReflectivity( const char *pTextureName, Vector &reflectivity )
+{
+	char szPath[MAX_PATH];
+	Q_strncpy( szPath, "materials/", sizeof( szPath ) );
+	Q_strncat( szPath, pTextureName, sizeof( szPath ), COPY_ALL_CHARACTERS );
+	int len = Q_strlen( szPath );
+	if ( len > 4 && !Q_stricmp( szPath + len - 4, ".vtf" ) )
+	{
+		szPath[len - 4] = 0;
+	}
+	Q_strncat( szPath, ".vtf", sizeof( szPath ), COPY_ALL_CHARACTERS );
+	Q_FixSlashes( szPath, CORRECT_PATH_SEPARATOR );
+
+	// the header is enough
+	unsigned char p[44];
+	FileHandle_t fileHandle = g_pFileSystem->Open( szPath, "rb" );
+	if ( !fileHandle )
+		return false;
+	int nRead = g_pFileSystem->Read( p, sizeof( p ), fileHandle );
+	g_pFileSystem->Close( fileHandle );
+	if ( nRead != (int)sizeof( p ) )
+		return false;
+	if ( p[0] != 'V' || p[1] != 'T' || p[2] != 'F' || p[3] != 0 )
+		return false;
+	float f[3];
+	memcpy( f, p + 32, sizeof( f ) );
+	for ( int i = 0; i < 3; ++i )
+	{
+		if ( !( f[i] >= 0.0f && f[i] <= 1.0f ) )
+			return false;
+	}
+	reflectivity.Init( f[0], f[1], f[2] );
+	return true;
+}
+
+// the reflectivity of a material: its $basetexture's (a patch material: its own $basetexture
+// in replace/insert, else the included material's)
+static bool MaterialReflectivity( const char *pVMTPath, Vector &reflectivity, int depth = 0 )
+{
+	if ( depth > 4 )
+		return false;
+	CUtlBuffer buf( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	if ( !LoadFileIntoBuffer( buf, pVMTPath ) )
+		return false;
+	KeyValues *pVMT = new KeyValues( "vmt" );
+	bool bFound = false;
+	if ( pVMT->LoadFromBuffer( pVMTPath, buf ) )
+	{
+		if ( !Q_stricmp( pVMT->GetName(), "patch" ) )
+		{
+			const char *pBase = NULL;
+			for ( KeyValues *pSub = pVMT->GetFirstTrueSubKey(); pSub && !pBase; pSub = pSub->GetNextTrueSubKey() )
+			{
+				if ( !Q_stricmp( pSub->GetName(), "replace" ) || !Q_stricmp( pSub->GetName(), "insert" ) )
+				{
+					pBase = pSub->GetString( "$basetexture", NULL );
+				}
+			}
+			if ( pBase && *pBase )
+			{
+				bFound = TextureReflectivity( pBase, reflectivity );
+			}
+			else
+			{
+				const char *pInclude = pVMT->GetString( "include", NULL );
+				if ( pInclude && *pInclude )
+				{
+					char szInclude[MAX_PATH];
+					Q_strncpy( szInclude, pInclude, sizeof( szInclude ) );
+					Q_FixSlashes( szInclude, CORRECT_PATH_SEPARATOR );
+					bFound = MaterialReflectivity( szInclude, reflectivity, depth + 1 );
+				}
+			}
+		}
+		else
+		{
+			const char *pBase = pVMT->GetString( "$basetexture", NULL );
+			if ( pBase && *pBase )
+			{
+				bFound = TextureReflectivity( pBase, reflectivity );
+			}
+		}
+	}
+	pVMT->deleteThis();
+	return bFound;
+}
+
+// the reflectivity of a model with a skin: its materials', weighted by their vertices
+Vector CVradStaticPropMgr::ModelReflectivity( studiohdr_t *pHdr, int skin, bool &bFound )
+{
+	Vector total( 0.0f, 0.0f, 0.0f );
+	bFound = false;
+	if ( !pHdr || pHdr->numtextures <= 0 )
+		return total;
+
+	// each texture once
+	CUtlVector<Vector> texRefl;
+	CUtlVector<bool> texValid;
+	texRefl.SetCount( pHdr->numtextures );
+	texValid.SetCount( pHdr->numtextures );
+	for ( int t = 0; t < pHdr->numtextures; ++t )
+	{
+		texValid[t] = false;
+		texRefl[t].Init();
+		for ( int j = 0; j < pHdr->numcdtextures; ++j )
+		{
+			char szPath[MAX_PATH];
+			Q_strncpy( szPath, "materials/", sizeof( szPath ) );
+			Q_strncat( szPath, pHdr->pCdtexture( j ), sizeof( szPath ), COPY_ALL_CHARACTERS );
+			Q_strncat( szPath, pHdr->pTexture( t )->pszName(), sizeof( szPath ), COPY_ALL_CHARACTERS );
+			Q_strncat( szPath, ".vmt", sizeof( szPath ), COPY_ALL_CHARACTERS );
+			Q_FixSlashes( szPath, CORRECT_PATH_SEPARATOR );
+			if ( MaterialReflectivity( szPath, texRefl[t] ) )
+			{
+				texValid[t] = true;
+				break;
+			}
+		}
+	}
+
+	if ( skin < 0 || skin >= pHdr->numskinfamilies )
+		skin = 0;
+	short *pSkinRef = pHdr->pSkinref( 0 );
+
+	float weight = 0.0f;
+	for ( int nBody = 0; nBody < pHdr->numbodyparts; ++nBody )
+	{
+		// static props show the first model of each body part
+		mstudiobodyparts_t *pBodyPart = pHdr->pBodypart( nBody );
+		if ( pBodyPart->nummodels <= 0 )
+			continue;
+		mstudiomodel_t *pModel = pBodyPart->pModel( 0 );
+		for ( int nMesh = 0; nMesh < pModel->nummeshes; ++nMesh )
+		{
+			mstudiomesh_t *pMesh = pModel->pMesh( nMesh );
+			int material = pMesh->material;
+			int texture = material;
+			if ( pHdr->numskinref > 0 && material >= 0 && material < pHdr->numskinref )
+			{
+				texture = pSkinRef[skin * pHdr->numskinref + material];
+			}
+			if ( texture < 0 || texture >= pHdr->numtextures || !texValid[texture] || pMesh->numvertices <= 0 )
+				continue;
+			total += texRefl[texture] * (float)pMesh->numvertices;
+			weight += (float)pMesh->numvertices;
+		}
+	}
+	if ( weight > 0.0f )
+	{
+		total *= 1.0f / weight;
+		bFound = true;
+	}
+	return total;
+}
+
+extern float reflectivityScale;
+
+void CVradStaticPropMgr::PrepareBounce()
+{
+	m_BounceReflectivity.SetCount( m_StaticProps.Count() );
+
+	// model and skin -> reflectivity (props share models)
+	CUtlVector<int> cacheModel, cacheSkin;
+	CUtlVector<Vector> cacheRefl;
+
+	int nBouncing = 0, nNoShadow = 0, nNoColour = 0;
+	for ( int i = 0; i < m_StaticProps.Count(); ++i )
+	{
+		CStaticProp &prop = m_StaticProps[i];
+		m_BounceReflectivity[i].Init();
+		if ( prop.m_Flags & STATIC_PROP_NO_SHADOW )
+		{
+			++nNoShadow;		// not in the ray tracer: never hit
+			continue;
+		}
+		if ( prop.m_ModelIdx < 0 || prop.m_ModelIdx >= m_StaticPropDict.Count() || !m_StaticPropDict[prop.m_ModelIdx].m_pStudioHdr )
+		{
+			++nNoColour;
+			continue;
+		}
+
+		int found = -1;
+		for ( int c = 0; c < cacheModel.Count(); ++c )
+		{
+			if ( cacheModel[c] == prop.m_ModelIdx && cacheSkin[c] == prop.m_Skin )
+			{
+				found = c;
+				break;
+			}
+		}
+		if ( found < 0 )
+		{
+			studiohdr_t *pHdr = m_StaticPropDict[prop.m_ModelIdx].m_pStudioHdr;
+			bool bFound;
+			Vector refl = ModelReflectivity( pHdr, prop.m_Skin, bFound );
+
+			// as world faces: scaled, and never all of the light
+			refl *= reflectivityScale;
+			for ( int c = 0; c < 3; ++c )
+			{
+				if ( refl[c] > 0.99f )
+					refl[c] = 0.99f;
+			}
+			if ( !bFound )
+			{
+				Msg( "  %s (skin %d): its textures' colour can't be read, it won't bounce light\n", pHdr->pszName(), prop.m_Skin );
+			}
+
+			found = cacheModel.AddToTail( prop.m_ModelIdx );
+			cacheSkin.AddToTail( prop.m_Skin );
+			cacheRefl.AddToTail( refl );
+		}
+		m_BounceReflectivity[i] = cacheRefl[found];
+		if ( m_BounceReflectivity[i].x > 0.0f || m_BounceReflectivity[i].y > 0.0f || m_BounceReflectivity[i].z > 0.0f )
+			++nBouncing;
+		else
+			++nNoColour;
+	}
+	Msg( "Static props: %d bounce light, %d don't (black or no texture colour), %d don't cast shadows\n", nBouncing, nNoColour, nNoShadow );
+}
+
+bool CVradStaticPropMgr::GetBounceRadiance( int nProp, const Vector &pos, const Vector &normal, int iThread, Vector &radiance )
+{
+	if ( nProp < 0 || nProp >= m_BounceReflectivity.Count() )
+		return false;
+	const Vector &refl = m_BounceReflectivity[nProp];
+	if ( refl.x <= 0.0f && refl.y <= 0.0f && refl.z <= 0.0f )
+		return false;
+
+	Vector position = pos;
+	Vector n = normal;
+	Vector light;
+	ComputeDirectLightingAtPoint( position, n, light, iThread, -1, 0 );
+	radiance.Init( light.x * refl.x, light.y * refl.y, light.z * refl.z );
+	return true;
+}
+
+void PrepareStaticPropBounce()
+{
+	g_StaticPropMgr.PrepareBounce();
+}
+
+bool StaticPropBounceRadiance( int nProp, const Vector &pos, const Vector &normal, int iThread, Vector &radiance )
+{
+	return g_StaticPropMgr.GetBounceRadiance( nProp, pos, normal, iThread, radiance );
 }

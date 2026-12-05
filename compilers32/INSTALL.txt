@@ -44,6 +44,24 @@ keeps its own shadows and isn't changed. Add to vrad's line:
 Use it with -StaticPropPolys, so props darken by their shape and not their collision
 model. It makes vrad slower (a few rays more for every lightmap pixel and prop vertex).
 
+LIGHT BOUNCING OFF STATIC PROPS (vrad -propbounce)
+Valve's vrad bounces light only between brush faces and displacements: static props block
+bounced light but never send any back. With -propbounce, the light that reaches a prop
+(lights, the sun, the sky) bounces off it into the world, in its textures' colour: a red
+crate in the sun tints the floor and wall next to it, a bright prop lights up a dark corner.
+It joins the first bounce, so the later bounces carry it on. Add to vrad's line:
+    -propbounce             light bounces off static props
+    -propbouncescale #      how much light they bounce (default 1, as world surfaces)
+    -propbouncesamples #    rays per patch (default 64; more is smoother and slower)
+A prop's colour is the reflectivity in its textures' VTF headers (the same value world
+textures bounce light with), for the prop's skin. vrad prints the props whose textures it
+can't find; those don't bounce light. Props that don't cast shadows (disableshadows) don't
+bounce light either. Use it with -StaticPropPolys, so the light comes off the props' shape
+and not their collision model.
+
+With -textureshadows, the rays of -ao and -propbounce go through the see-through parts of
+the props that cast texture shadows (leaves, fences), as the shadows do.
+
 Everything else is Valve's code, built with Visual Studio 2022 for 32-bit Windows (with the
 build fixes the 2013 code needs for it).
 

@@ -1645,6 +1645,151 @@ void GatherLight (int threadnum, void *pUserData)
 #endif
 
 
+//-----------------------------------------------------------------------------
+// Old Source compilers: light bouncing off static props (-propbounce)
+//
+// Patches only exchange light with other patches, so static props block bounced light but
+// never send any back. Here every patch sends rays over the half sphere above it (cosine
+// weighted, the same directions everywhere, as the transfers are weighted); a ray that hits
+// a static prop brings back the direct light that reaches the prop there, in the prop's
+// colour (vradstaticprops.cpp). The fraction of rays is the prop's form factor, the same
+// measure the transfers between patches use, and the world's transfers already stop at props,
+// so nothing is counted twice. The result joins the first bounce, and the later bounces carry
+// it on.
+//-----------------------------------------------------------------------------
+bool	g_bPropBounce = false;
+float	g_flPropBounceScale = 1.0f;
+int		g_nPropBounceSamples = 64;
+static CUtlVector<bumplights_t>	s_PropBounceLight;
+static CUtlVector<Vector>		s_PropBounceDirections;
+
+static void GatherPropBounce( int iThread, int j )
+{
+	bumplights_t &out = s_PropBounceLight[j];
+	for ( int n = 0; n < NUM_BUMP_VECTS+1; n++ )
+	{
+		out.light[n].Init();
+	}
+
+	CPatch *patch = &g_Patches[j];
+	if ( patch->sky || patch->child1 != g_Patches.InvalidIndex() )
+		return;		// light is received by the leaf patches only
+
+	Vector N = patch->normal;
+	if ( VectorNormalize( N ) < 0.5f )
+		return;
+
+	// the bump directions, as GatherLight works them out
+	int normalCount = 1;
+	Vector normals[NUM_BUMP_VECTS+1];
+	normals[0] = N;
+	if ( patch->needsBumpmap )
+	{
+		normalCount = NUM_BUMP_VECTS+1;
+		bool bDisp = ( g_pFaces[patch->faceNumber].dispinfo != -1 );
+		texinfo_t *pTexinfo = &texinfo[g_pFaces[patch->faceNumber].texinfo];
+		if ( bDisp )
+		{
+			normals[0] = patch->normal;
+			Vector vecTexU, vecTexV;
+			PreGetBumpNormalsForDisp( pTexinfo, vecTexU, vecTexV, normals[0] );
+			GetBumpNormals( vecTexU, vecTexV, normals[0], normals[0], &normals[1] );
+		}
+		else
+		{
+			GetPhongNormal( patch->faceNumber, patch->origin, normals[0] );
+			GetBumpNormals( pTexinfo->textureVecsTexelsPerWorldUnits[0],
+				pTexinfo->textureVecsTexelsPerWorldUnits[1], patch->normal,
+				normals[0], &normals[1] );
+		}
+		normals[0] = patch->normal;
+	}
+
+	Vector T, B;
+	VectorVectors( N, T, B );
+	Vector origin = patch->origin + N;		// just off the surface
+	FourRays rays;
+	rays.origin.DuplicateVector( origin );
+	fltx4 tmax = ReplicateX4( MAX_TRACE_LENGTH );
+
+	int count = s_PropBounceDirections.Count();
+	for ( int i = 0; i < count; i += 4 )
+	{
+		Vector dir[4];
+		for ( int k = 0; k < 4; ++k )
+		{
+			const Vector &d = s_PropBounceDirections[i + k];
+			dir[k] = T * d.x + B * d.y + N * d.z;
+		}
+		rays.direction.LoadAndSwizzle( dir[0], dir[1], dir[2], dir[3] );
+
+		RayTracingResult result;
+		g_RtEnv.Trace4Rays( rays, Four_Zeros, tmax, &result, -1, AlphaTestCallback() );
+		for ( int k = 0; k < 4; ++k )
+		{
+			if ( result.HitIds[k] == -1 )
+				continue;
+			int id = g_RtEnv.OptimizedTriangleList[result.HitIds[k]].m_Data.m_IntersectData.m_nTriangleID;
+			if ( !( id & TRACE_ID_STATICPROP ) )
+				continue;		// the world: the transfers bring its light
+			int nProp = id & ~( TRACE_ID_SKY | TRACE_ID_OPAQUE | TRACE_ID_STATICPROP );
+
+			float dist = result.HitDistance.m128_f32[k];
+			Vector hitNormal = result.surface_normal.Vec( k );
+			if ( DotProduct( hitNormal, dir[k] ) > 0.0f )
+				hitNormal = -hitNormal;		// the side the ray came from
+			if ( VectorNormalize( hitNormal ) < 0.5f )
+				continue;
+			Vector hitPos = origin + dir[k] * dist + hitNormal;	// just off the prop
+
+			Vector radiance;
+			if ( !StaticPropBounceRadiance( nProp, hitPos, hitNormal, iThread, radiance ) )
+				continue;
+			radiance *= g_flPropBounceScale;
+
+			out.light[0] += radiance;
+			float flatDot = DotProduct( dir[k], N );
+			for ( int n = 1; n < normalCount; n++ )
+			{
+				float dot = DotProduct( dir[k], normals[n] );
+				if ( dot > 0.0f && flatDot > 0.0f )
+				{
+					out.light[n] += radiance * ( dot / flatDot );
+				}
+			}
+		}
+	}
+
+	float scale = 1.0f / count;
+	for ( int n = 0; n < normalCount; n++ )
+	{
+		out.light[n] *= scale;
+	}
+}
+
+static void ComputePropBounce()
+{
+	s_PropBounceLight.RemoveAll();
+	if ( !g_bPropBounce || numbounce == 0 || g_Patches.Count() == 0 )
+		return;
+
+	if ( g_flPropBounceScale < 0.0f )
+		g_flPropBounceScale = 0.0f;
+	MakeCosineDirections( g_nPropBounceSamples, s_PropBounceDirections );
+	PrepareStaticPropBounce();
+
+	s_PropBounceLight.SetCount( g_Patches.Count() );
+	Msg( "Light bouncing off static props (%d rays per patch, scale %.2f)...\n", g_nPropBounceSamples, g_flPropBounceScale );
+	RunThreadsOnIndividual( g_Patches.Count(), true, GatherPropBounce );
+
+	Vector total( 0.0f, 0.0f, 0.0f );
+	for ( int j = 0; j < s_PropBounceLight.Count(); ++j )
+	{
+		total += s_PropBounceLight[j].light[0];
+	}
+	Msg( "\tStatic props bounced RGB(%.0f, %.0f, %.0f) into the first bounce\n", total[0], total[1], total[2] );
+}
+
 /*
 =============
 BounceLight
@@ -1707,6 +1852,20 @@ void BounceLight (void)
 		// this moves shooter->emitlight to receiver->addlight
 		unsigned int uiPatchCount = g_Patches.Size();
 		RunThreadsOn (uiPatchCount, true, GatherLight);
+
+		// Old Source compilers: the light the static props send back joins the first bounce
+		// (-propbounce)
+		if ( i == 0 && s_PropBounceLight.Count() == (int)uiPatchCount )
+		{
+			for ( unsigned int p = 0; p < uiPatchCount; p++ )
+			{
+				for ( int n = 0; n < NUM_BUMP_VECTS+1; n++ )
+				{
+					VectorAdd( addlight[p].light[n], s_PropBounceLight[p].light[n], addlight[p].light[n] );
+				}
+			}
+		}
+
 		// move newly received light (addlight) to light to be sent out (emitlight)
 		// start at children and pull light up to parents
 		// light is always received to leaf patches
@@ -2067,6 +2226,9 @@ bool RadWorld_Go()
 
 			MakeAllScales ();
 
+			// Old Source compilers: light bouncing off static props (-propbounce)
+			ComputePropBounce();
+
 			// spread light around
 			BounceLight ();
 		}
@@ -2372,6 +2534,30 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
 		else if ( !Q_stricmp( argv[i], "-StaticPropPolys" ) )
 		{
 			g_bStaticPropPolys = true;
+		}
+		else if ( !Q_stricmp( argv[i], "-propbounce" ) )
+		{
+			// Old Source compilers: light bouncing off static props
+			g_bPropBounce = true;
+		}
+		else if ( !Q_stricmp( argv[i], "-propbouncescale" ) || !Q_stricmp( argv[i], "-propbouncesamples" ) )
+		{
+			// Old Source compilers: settings of the light bouncing off static props (each one
+			// also turns it on)
+			const char *pOption = argv[i];
+			if ( ++i < argc && *argv[i] )
+			{
+				if ( !Q_stricmp( pOption, "-propbouncescale" ) )
+					g_flPropBounceScale = atof( argv[i] );
+				else
+					g_nPropBounceSamples = atoi( argv[i] );
+				g_bPropBounce = true;
+			}
+			else
+			{
+				Warning( "Error: expected a number after '%s'\n", pOption );
+				return 1;
+			}
 		}
 		else if ( !Q_stricmp( argv[i], "-ao" ) )
 		{
@@ -2859,6 +3045,11 @@ void PrintUsage( int argc, char **argv )
 		"  -aoradius #     : How far around a point other surfaces darken it, in units\n"
 		"                    (default 64).\n"
 		"  -aosamples #    : Rays per point (default 32; more is smoother and slower).\n"
+		"  -propbounce     : Light bounces off static props too, in their textures' colour\n"
+		"                    (a red crate tints the floor next to it). Best with\n"
+		"                    -StaticPropPolys.\n"
+		"  -propbouncescale #  : How much light the props bounce (default 1).\n"
+		"  -propbouncesamples #: Rays per patch (default 64; more is smoother and slower).\n"
         "  -OnlyStaticProps   : Only perform direct static prop lighting (vrad debug option)\n"
 		"  -StaticPropNormals : when lighting static props, just show their normal vector\n"
 		"  -textureshadows : Allows texture alpha channels to block light - rays intersecting alpha surfaces will sample the texture\n"

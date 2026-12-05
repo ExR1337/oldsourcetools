@@ -3606,34 +3606,69 @@ static float AORadicalInverse2( unsigned int i )
 	return (float)i * ( 1.0f / 4294967296.0f );
 }
 
+// rays go through the see-through parts of props that cast texture shadows
+class CAlphaTestCallback : public ITransparentTriangleCallback
+{
+public:
+	virtual bool VisitTriangle_ShouldContinue( const TriIntersectData_t &triangle, const FourRays &rays, fltx4 *pHitMask, fltx4 *b0, fltx4 *b1, fltx4 *b2, int32 hitID )
+	{
+		int sign = TestSignSIMD( *pHitMask );
+		float coverage[4];
+		for ( int s = 0; s < 4; s++ )
+		{
+			coverage[s] = 1.0f;
+			if ( ( sign >> s ) & 0x1 )
+			{
+				coverage[s] = ComputeCoverageFromTexture( b0->m128_f32[s], b1->m128_f32[s], b2->m128_f32[s], hitID );
+			}
+		}
+		// only the rays that hit a solid part hit
+		*pHitMask = AndSIMD( *pHitMask, CmpGeSIMD( LoadUnalignedSIMD( coverage ), ReplicateX4( 0.5f ) ) );
+		return false;
+	}
+};
+
+static CAlphaTestCallback s_AlphaTestCallback;
+
+ITransparentTriangleCallback *AlphaTestCallback()
+{
+	return g_bTextureShadows ? &s_AlphaTestCallback : NULL;
+}
+
+void MakeCosineDirections( int &count, CUtlVector<Vector> &dirs )
+{
+	// whole groups of 4 rays (they are traced 4 at a time)
+	count = ( count + 3 ) & ~3;
+	if ( count < 4 )
+		count = 4;
+	if ( count > 1024 )
+		count = 1024;
+
+	// cosine weighted directions over the half sphere (Hammersley points)
+	dirs.RemoveAll();
+	for ( int i = 0; i < count; ++i )
+	{
+		float u = ( i + 0.5f ) / count;
+		float phi = 2.0f * M_PI * AORadicalInverse2( (unsigned int)i );
+		float r = sqrtf( u );
+		float z = sqrtf( 1.0f - u );
+		dirs.AddToTail( Vector( r * cosf( phi ), r * sinf( phi ), z ) );
+	}
+}
+
 void InitAmbientOcclusion()
 {
 	s_AODirections.RemoveAll();
 	if ( !g_bAmbientOcclusion )
 		return;
 
-	// whole groups of 4 rays (they are traced 4 at a time)
-	g_nAOSamples = ( g_nAOSamples + 3 ) & ~3;
-	if ( g_nAOSamples < 4 )
-		g_nAOSamples = 4;
-	if ( g_nAOSamples > 1024 )
-		g_nAOSamples = 1024;
 	if ( g_flAOScale < 0.0f )
 		g_flAOScale = 0.0f;
 	if ( g_flAOScale > 1.0f )
 		g_flAOScale = 1.0f;
 	if ( g_flAORadius < 1.0f )
 		g_flAORadius = 1.0f;
-
-	// cosine weighted directions over the half sphere (Hammersley points)
-	for ( int i = 0; i < g_nAOSamples; ++i )
-	{
-		float u = ( i + 0.5f ) / g_nAOSamples;
-		float phi = 2.0f * M_PI * AORadicalInverse2( (unsigned int)i );
-		float r = sqrtf( u );
-		float z = sqrtf( 1.0f - u );
-		s_AODirections.AddToTail( Vector( r * cosf( phi ), r * sinf( phi ), z ) );
-	}
+	MakeCosineDirections( g_nAOSamples, s_AODirections );
 
 	Msg( "Ambient occlusion: strength %.2f, radius %.0f units, %d rays per point\n", g_flAOScale, g_flAORadius, g_nAOSamples );
 }
@@ -3667,7 +3702,7 @@ float ComputeAmbientOcclusion( const Vector &pos, const Vector &normal, int skip
 		rays.direction.LoadAndSwizzle( dir[0], dir[1], dir[2], dir[3] );
 
 		RayTracingResult result;
-		g_RtEnv.Trace4Rays( rays, Four_Zeros, tmax, &result, skip_id );
+		g_RtEnv.Trace4Rays( rays, Four_Zeros, tmax, &result, skip_id, AlphaTestCallback() );
 		for ( int k = 0; k < 4; ++k )
 		{
 			if ( result.HitIds[k] == -1 )

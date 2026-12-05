@@ -300,6 +300,25 @@ extern int g_nAOSamples;
 void InitAmbientOcclusion();
 float ComputeAmbientOcclusion( const Vector &pos, const Vector &normal, int skip_id );
 
+// Old Source compilers: with -textureshadows, rays of -ao and -propbounce go through the
+// see-through parts (alpha under one half) of the props that cast texture shadows; NULL
+// without -textureshadows
+ITransparentTriangleCallback *AlphaTestCallback();
+
+// Old Source compilers: cosine weighted directions over the half sphere, in a point's own
+// space (z is the normal); count is made a multiple of 4 (rays are traced 4 at a time)
+void MakeCosineDirections( int &count, CUtlVector<Vector> &dirs );
+
+// Old Source compilers: light bouncing off static props (-propbounce, -propbouncescale,
+// -propbouncesamples). Static props reflect the direct light that reaches them, in their
+// textures' colour, into the first bounce. See vrad.cpp (ComputePropBounce) and
+// vradstaticprops.cpp.
+extern bool g_bPropBounce;
+extern float g_flPropBounceScale;
+extern int g_nPropBounceSamples;
+void PrepareStaticPropBounce();
+bool StaticPropBounceRadiance( int nProp, const Vector &pos, const Vector &normal, int iThread, Vector &radiance );
+
 extern CUtlVector<char const *> g_NonShadowCastingMaterialStrings;
 extern void ForceTextureShadowsOnModel( const char *pModelName );
 extern bool IsModelTextureShadowsForced( const char *pModelName );
