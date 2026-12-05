@@ -1,0 +1,39 @@
+VPC - Valve Project Creator For Visual Studio, Xbox 360, PlayStation 3, Xcode and Make (Build: Jun 10 2014 13:31:04)
+(C) Copyright 1996-2010, Valve Corporation, All rights reserved.
+
+Source Path: D:\a\oldsourcetools\oldsourcetools\sdk\src
+Target Platform: win32
+Generating for Visual Studio 2013.
+
+Parsing: tier1.vpc
+Saving... Project: 'tier1' File: 'tier1.vcxproj'
+
+Parsing: mathlib.vpc
+Saving... Project: 'mathlib' File: 'mathlib.vcxproj'
+
+Parsing: raytrace.vpc
+Saving... Project: 'Raytrace' File: 'raytrace.vcxproj'
+
+Parsing: fgdlib.vpc
+Saving... Project: 'Fgdlib' File: 'fgdlib.vcxproj'
+
+Parsing: vbsp.vpc
+Saving... Project: 'Vbsp' File: 'vbsp.vcxproj'
+
+Parsing: vvis_dll.vpc
+Saving... Project: 'Vvis_dll' File: 'vvis_dll.vcxproj'
+
+Parsing: vvis_launcher.vpc
+Saving... Project: 'Vvis_launcher' File: 'vvis_launcher.vcxproj'
+
+Parsing: vrad_dll.vpc
+Saving... Project: 'Vrad_dll' File: 'vrad_dll.vcxproj'
+
+Parsing: vrad_launcher.vpc
+Saving... Project: 'Vrad_launcher' File: 'vrad_launcher.vcxproj'
+
+Building partial dependency set (libs only)............
+
+
+Writing solution file D:\a\oldsourcetools\oldsourcetools\sdk\src\oldsource_compilers32.sln.
+
