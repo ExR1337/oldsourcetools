@@ -1648,6 +1648,23 @@ void CVradStaticPropMgr::ComputeLightingForProp( int iThread, int iStaticProp )
 	ApplyLightingToStaticProp( m_StaticProps[iStaticProp], &results );
 }
 
+// Old Source compilers: the props in the order they are lit, the ones with the most vertices
+// first, so the threads don't wait at the end for a few big props (each prop is lit on its own,
+// so the order changes nothing in the result)
+static CUtlVector<int> s_PropLightingOrder;
+
+static int ComparePropLightingCost( const int *a, const int *b );
+static CUtlVector<int> *s_pPropLightingCost;
+
+static int ComparePropLightingCost( const int *a, const int *b )
+{
+	int ca = ( *s_pPropLightingCost )[*a];
+	int cb = ( *s_pPropLightingCost )[*b];
+	if ( ca != cb )
+		return ( ca > cb ) ? -1 : 1;
+	return *a - *b;
+}
+
 void CVradStaticPropMgr::ThreadComputeStaticPropLighting( int iThread, void *pUserData )
 {
 	while (1)
@@ -1655,6 +1672,8 @@ void CVradStaticPropMgr::ThreadComputeStaticPropLighting( int iThread, void *pUs
 		int j = GetThreadWork ();
 		if (j == -1)
 			break;
+		if ( j < s_PropLightingOrder.Count() )
+			j = s_PropLightingOrder[j];
 		CComputeStaticPropLightingResults results;
 		g_StaticPropMgr.ComputeLightingForProp( iThread, j );
 	}
@@ -1695,7 +1714,35 @@ void CVradStaticPropMgr::ComputeLighting( int iThread )
 	}
 	else
 	{
+		// Old Source compilers: the props with the most vertices first
+		CUtlVector<int> cost;
+		cost.SetCount( count );
+		s_PropLightingOrder.SetCount( count );
+		for ( int i = 0; i < count; i++ )
+		{
+			s_PropLightingOrder[i] = i;
+			cost[i] = 0;
+			CStaticProp &prop = m_StaticProps[i];
+			if ( prop.m_ModelIdx < 0 || prop.m_ModelIdx >= m_StaticPropDict.Count() )
+				continue;
+			studiohdr_t *pHdr = m_StaticPropDict[prop.m_ModelIdx].m_pStudioHdr;
+			if ( !pHdr )
+				continue;
+			for ( int body = 0; body < pHdr->numbodyparts; body++ )
+			{
+				mstudiobodyparts_t *pBodyPart = pHdr->pBodypart( body );
+				for ( int model = 0; model < pBodyPart->nummodels; model++ )
+				{
+					cost[i] += pBodyPart->pModel( model )->numvertices;
+				}
+			}
+		}
+		s_pPropLightingCost = &cost;
+		s_PropLightingOrder.Sort( ComparePropLightingCost );
+		s_pPropLightingCost = NULL;
+
 		RunThreadsOn(count, true, ThreadComputeStaticPropLighting);
+		s_PropLightingOrder.RemoveAll();
 	}
 
 	// restore default
