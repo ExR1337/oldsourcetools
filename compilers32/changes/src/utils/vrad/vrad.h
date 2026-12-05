@@ -338,6 +338,12 @@ inline unsigned short RayTraceFrontFlag( const Vector &v0, const Vector &v1, con
 	return ( DotProduct( n, front ) < 0.0f ) ? FCACHETRI_NEGATIVE_NORMAL : 0;
 }
 
+// Old Source compilers: texture shadows for see-through brushes (trace.cpp): the shadow texture
+// of an alpha tested material ("materials/....vmt"), -1 if it isn't one; and a triangle's
+// texture coordinates in it (vradstaticprops.cpp)
+int BrushShadowTexture( const char *pMaterialPath );
+int AddBrushShadowMaterial( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 );
+
 // ComputeIndirectLightingAtPoint with a number of directions of its own
 void ComputeIndirectLightingAtPointSamples( Vector &position, Vector &normal, Vector &outColor,
 	int iThread, int nSamples, bool bIgnoreNormals );

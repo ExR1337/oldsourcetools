@@ -616,6 +616,97 @@ public:
 		}
 	}
 	
+	// Old Source compilers: texture shadows for see-through brushes. The shadow texture of an
+	// alpha tested material (patch materials followed); -1 if the material isn't alpha tested
+	// (glass and other translucent materials let all the light through, as in Valve's vrad) or
+	// its texture can't be read
+	int FindOrLoadAlphaTested( const char *pMaterialPath )
+	{
+		int cached = m_BrushMaterials.Find( pMaterialPath );
+		if ( cached != m_BrushMaterials.InvalidIndex() )
+			return m_BrushMaterials[cached];
+
+		int result = -1;
+		char szBase[MAX_PATH];
+		szBase[0] = 0;
+		bool bAlphaTest = false, bNoCull = false;
+		if ( ReadShadowKeys( pMaterialPath, szBase, sizeof( szBase ), bAlphaTest, bNoCull, 0 ) && bAlphaTest && szBase[0] )
+		{
+			int w, h;
+			bool bClampU = false;
+			bool bClampV = false;
+			unsigned char *pImageBits = LoadVTFRGB8888( szBase, &w, &h, &bClampU, &bClampV );
+			if ( pImageBits )
+			{
+				char szKey[MAX_PATH + 8];
+				Q_snprintf( szKey, sizeof( szKey ), "%s|brush", pMaterialPath );
+				int index = m_Textures.Insert( szKey );
+				m_Textures[index].InitFromRGB8888( w, h, pImageBits );
+				m_Textures[index].allowBackface = true;
+				m_Textures[index].clampU = bClampU;
+				m_Textures[index].clampV = bClampV;
+				delete[] pImageBits;
+				result = index;
+			}
+		}
+		m_BrushMaterials.Insert( pMaterialPath, result );
+		return result;
+	}
+
+	// $basetexture, $alphatest and $nocull of a material, following patch materials
+	static void ApplyShadowKeys( KeyValues *pKeys, char *pBase, int baseLen, bool &bAlphaTest, bool &bNoCull )
+	{
+		const char *pTexture = pKeys->GetString( "$basetexture", NULL );
+		if ( pTexture && *pTexture )
+			Q_strncpy( pBase, pTexture, baseLen );
+		KeyValues *pKey = pKeys->FindKey( "$alphatest" );
+		if ( pKey )
+			bAlphaTest = pKey->GetInt() != 0;
+		pKey = pKeys->FindKey( "$nocull" );
+		if ( pKey )
+			bNoCull = pKey->GetInt() != 0;
+	}
+
+	static bool ReadShadowKeys( const char *pPath, char *pBase, int baseLen, bool &bAlphaTest, bool &bNoCull, int depth )
+	{
+		if ( depth > 4 )
+			return false;
+		CUtlBuffer buf( 0, 0, CUtlBuffer::TEXT_BUFFER );
+		if ( !LoadFileIntoBuffer( buf, pPath ) )
+			return false;
+		bool bOk = false;
+		KeyValues *pVMT = new KeyValues( "vmt" );
+		if ( pVMT->LoadFromBuffer( pPath, buf ) )
+		{
+			if ( !Q_stricmp( pVMT->GetName(), "patch" ) )
+			{
+				const char *pInclude = pVMT->GetString( "include", NULL );
+				if ( pInclude && *pInclude )
+				{
+					char szInclude[MAX_PATH];
+					Q_strncpy( szInclude, pInclude, sizeof( szInclude ) );
+					Q_FixSlashes( szInclude, CORRECT_PATH_SEPARATOR );
+					bOk = ReadShadowKeys( szInclude, pBase, baseLen, bAlphaTest, bNoCull, depth + 1 );
+				}
+				for ( KeyValues *pSub = pVMT->GetFirstTrueSubKey(); pSub; pSub = pSub->GetNextTrueSubKey() )
+				{
+					if ( !Q_stricmp( pSub->GetName(), "insert" ) || !Q_stricmp( pSub->GetName(), "replace" ) )
+					{
+						ApplyShadowKeys( pSub, pBase, baseLen, bAlphaTest, bNoCull );
+						bOk = true;
+					}
+				}
+			}
+			else
+			{
+				ApplyShadowKeys( pVMT, pBase, baseLen, bAlphaTest, bNoCull );
+				bOk = true;
+			}
+		}
+		pVMT->deleteThis();
+		return bOk;
+	}
+
 	int AddMaterialEntry( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 )
 	{
 		int index = m_MaterialEntries.AddToTail();
@@ -727,11 +818,24 @@ public:
 	// this is the list of textures we've loaded
 	// only load each one once
 	CUtlDict< alphatexture_t, unsigned short > m_Textures;
+	// Old Source compilers: material path -> shadow texture for brushes (-1: none)
+	CUtlDict< int, unsigned short > m_BrushMaterials;
 	CUtlVector<materialentry_t> m_MaterialEntries;
 };
 
 // global to keep the shadow-casting texture list and their alpha bits
 CShadowTextureList g_ShadowTextureList;
+
+// Old Source compilers: texture shadows for see-through brushes (trace.cpp)
+int BrushShadowTexture( const char *pMaterialPath )
+{
+	return g_ShadowTextureList.FindOrLoadAlphaTested( pMaterialPath );
+}
+
+int AddBrushShadowMaterial( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 )
+{
+	return g_ShadowTextureList.AddMaterialEntry( shadowTextureIndex, t0, t1, t2 );
+}
 
 float ComputeCoverageFromTexture( float b0, float b1, float b2, int32 hitID )
 {

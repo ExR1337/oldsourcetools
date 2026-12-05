@@ -534,6 +534,131 @@ void AddBrushToRaytraceEnvironment( dbrush_t *pBrush, const VMatrix &xform )
 }
 
 
+//-----------------------------------------------------------------------------
+// Old Source compilers: texture shadows for see-through brushes
+//
+// Valve's vrad leaves see-through brushes (fences, grates, anything with an alpha tested
+// texture: vbsp makes them windows or grates, not solid) out of the ray tracer, so they cast
+// no shadow at all. With -textureshadows, their faces with alpha tested materials go in as
+// see-through triangles, like the props that cast texture shadows: light passes where the
+// texture is see-through and is blocked where it isn't. Faces with tool textures, glass and
+// other translucent materials, water and slime still let all the light through.
+//-----------------------------------------------------------------------------
+static int s_nSeeThroughTriangles = 0;
+
+void GetBrushes_r( int node, CUtlVector<int> &list );
+
+void AddSeeThroughBrushToRaytraceEnvironment( dbrush_t *pBrush, const VMatrix &xform )
+{
+	if ( !g_bTextureShadows )
+		return;
+	if ( pBrush->contents & ( MASK_OPAQUE | CONTENTS_WATER | CONTENTS_SLIME ) )
+		return;		// solid brushes are already in; water and slime let the light through
+
+	for ( int i = 0; i < pBrush->numsides; i++ )
+	{
+		dbrushside_t *side = &dbrushsides[pBrush->firstside + i];
+		if ( side->bevel || side->dispinfo || side->texinfo < 0 || side->texinfo >= texinfo.Count() )
+			continue;
+		texinfo_t *tx = &texinfo[side->texinfo];
+		if ( tx->flags & ( SURF_SKY | SURF_NODRAW | SURF_SKIP | SURF_HINT | SURF_TRIGGER ) )
+			continue;
+		if ( tx->texdata < 0 || tx->texdata >= numtexdata )
+			continue;
+		dtexdata_t *pTexData = &dtexdata[tx->texdata];
+		if ( pTexData->width <= 0 || pTexData->height <= 0 )
+			continue;
+
+		char szPath[MAX_PATH];
+		Q_snprintf( szPath, sizeof( szPath ), "materials/%s.vmt", TexDataStringTable_GetString( pTexData->nameStringTableID ) );
+		Q_FixSlashes( szPath, CORRECT_PATH_SEPARATOR );
+		int shadowTexture = BrushShadowTexture( szPath );
+		if ( shadowTexture < 0 )
+			continue;		// not alpha tested
+
+		// the side's polygon, as Valve's AddBrushToRaytraceEnvironment makes it
+		dplane_t *plane = &dplanes[side->planenum];
+		Vector front = xform.ApplyRotation( plane->normal );
+		winding_t *w = BaseWindingForPlane( plane->normal, plane->dist );
+		for ( int j = 0; j < pBrush->numsides && w; j++ )
+		{
+			if ( i == j )
+				continue;
+			dbrushside_t *pOtherSide = &dbrushsides[pBrush->firstside + j];
+			if ( pOtherSide->bevel )
+				continue;
+			dplane_t *pOther = &dplanes[pOtherSide->planenum ^ 1];
+			ChopWindingInPlace( &w, pOther->normal, pOther->dist, 0 );
+		}
+		if ( !w )
+			continue;
+
+		for ( int j = 2; j < w->numpoints; j++ )
+		{
+			Vector local[3] = { w->p[0], w->p[j - 1], w->p[j] };
+			Vector world[3];
+			Vector2D uv[3];
+			for ( int k = 0; k < 3; k++ )
+			{
+				world[k] = xform.VMul4x3( local[k] );
+				// the face's texture coordinates, as the game makes them (in the brush model's
+				// own space)
+				const float *s = tx->textureVecsTexelsPerWorldUnits[0];
+				const float *t = tx->textureVecsTexelsPerWorldUnits[1];
+				uv[k].x = ( local[k].x * s[0] + local[k].y * s[1] + local[k].z * s[2] + s[3] ) / pTexData->width;
+				uv[k].y = ( local[k].x * t[0] + local[k].y * t[1] + local[k].z * t[2] + t[3] ) / pTexData->height;
+			}
+			// the triangle's normal points out of the brush
+			if ( RayTraceFrontFlag( world[0], world[1], world[2], front ) )
+			{
+				Vector tmp = world[1]; world[1] = world[2]; world[2] = tmp;
+				Vector2D tmpUV = uv[1]; uv[1] = uv[2]; uv[2] = tmpUV;
+			}
+			int materialIndex = AddBrushShadowMaterial( shadowTexture, uv[0], uv[1], uv[2] );
+			Vector coverage;
+			coverage.Init( 0.5f, 0.0f, 0.0f );
+			g_RtEnv.AddTriangle( TRACE_ID_OPAQUE, world[0], world[1], world[2], coverage,
+				FCACHETRI_TRANSPARENT | FCACHETRI_OLDSOURCE_TWOSIDED, materialIndex );
+			++s_nSeeThroughTriangles;
+		}
+		FreeWinding( w );
+	}
+}
+
+// the see-through faces of brush entities that stay where they are (fences made as func_brush,
+// func_wall or func_illusionary); entities with vrad_brush_cast_shadows get them with their
+// other faces (AddBrushes)
+static void AddSeeThroughBrushEntities()
+{
+	for ( int i = 0; i < num_entities; i++ )
+	{
+		entity_t *ent = &entities[i];
+		if ( IntForKey( ent, "vrad_brush_cast_shadows" ) != 0 )
+			continue;
+		const char *pClass = ValueForKey( ent, "classname" );
+		if ( Q_stricmp( pClass, "func_brush" ) && Q_stricmp( pClass, "func_wall" ) && Q_stricmp( pClass, "func_illusionary" ) )
+			continue;
+		if ( IntForKey( ent, "StartDisabled" ) != 0 || IntForKey( ent, "rendermode" ) == 10 )
+			continue;		// not drawn at the start
+		dmodel_t *pModel = BrushmodelForEntity( ent );
+		if ( !pModel )
+			continue;
+		Vector origin;
+		QAngle angles;
+		GetVectorForKey( ent, "origin", origin );
+		GetAnglesForKey( ent, "angles", angles );
+		VMatrix xform;
+		xform.SetupMatrixOrgAngles( origin, angles );
+		CUtlVector<int> brushList;
+		GetBrushes_r( pModel->headnode, brushList );
+		for ( int j = 0; j < brushList.Count(); j++ )
+		{
+			AddSeeThroughBrushToRaytraceEnvironment( &dbrushes[brushList[j]], xform );
+		}
+	}
+}
+
+
 // recurse the bsp and build a list of brushes at the leaves under this node
 void GetBrushes_r( int node, CUtlVector<int> &list )
 {
@@ -571,6 +696,8 @@ void AddBrushes( dmodel_t *pModel, const VMatrix &xform )
 		{
 			int ndxBrush = brushList[i];
 			AddBrushToRaytraceEnvironment( &dbrushes[ndxBrush], xform );
+			// Old Source compilers: and its see-through faces (-textureshadows)
+			AddSeeThroughBrushToRaytraceEnvironment( &dbrushes[ndxBrush], xform );
 		}
 	}
 }
@@ -609,6 +736,15 @@ void AddBrushesForRayTrace( void )
 	{
 		dbrush_t *brush = &dbrushes[brushList[i]];
 		AddBrushToRaytraceEnvironment ( brush, identity );
+		// Old Source compilers: see-through brushes cast texture shadows (-textureshadows)
+		AddSeeThroughBrushToRaytraceEnvironment( brush, identity );
+	}
+
+	// Old Source compilers: and see-through brush entities
+	AddSeeThroughBrushEntities();
+	if ( g_bTextureShadows )
+	{
+		Msg( "Texture shadows: %d triangles of see-through brushes cast them\n", s_nSeeThroughTriangles );
 	}
 
 	for ( int i = 0; i < dmodels[0].numfaces; i++ )
