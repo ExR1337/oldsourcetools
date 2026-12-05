@@ -25,14 +25,65 @@ copy the five files again.
 
 WHAT IS DIFFERENT FROM VALVE'S COMPILERS
 - vvis: faster, with the same result (see FASTER VVIS below).
-- vrad: ambient occlusion (-ao) and light bouncing off static props (-propbounce), see
-  below. Light for models (leaf ambient lighting) is written as one light cube per leaf,
+- vrad: better static prop vertex lighting, texture shadows from see-through brushes, no
+  lighting line where displacements meet brush faces, ambient occlusion (-ao) and light
+  bouncing off static props (-propbounce), see below. Light for models (leaf ambient
+  lighting) is written as one light cube per leaf,
   like the Old Source compilers; it reads static props of version 4, 5, 6 and 10; maps
   without HDR lighting lose the HDR default cubemaps.
 - vbsp: static props are written as version 5; default cubemaps as VTF 7.2.
 - All three: no face ids, displacement collision lump or overlay fades (newer engine only);
   no hammerid / mapversion entity keys; the newer "no shadows" face bit and overlay render
   order are cleared.
+
+A FINAL COMPILE WITH EVERYTHING (options before the map name):
+    vbsp -game "<game folder>" "<map>"
+    vvis -game "<game folder>" "<map>"
+    vrad -ldr -final -StaticPropLighting -StaticPropPolys -textureshadows -ao -propbounce
+         -LargeDispSampleRadius -game "<game folder>" "<map>"
+The Old Source Port Tool's Final presets use these lines.
+
+STATIC PROP VERTEX LIGHTING (vrad -StaticPropLighting)
+The game blends the colours of a prop's vertices across its triangles, so one badly lit
+vertex darkens every triangle around it. Valve's vrad lights each vertex at the vertex alone
+and only notices a vertex is buried when it is inside a world brush: a vertex sunk into a
+displacement or into another prop gets no light, turns black, and the black spreads over the
+prop. This vrad:
+- finds points buried in displacements and in other props too, and leaves them out;
+- lights each vertex at the vertex and in the middle of each triangle around it, and
+  averages them (half the vertex, half the triangles by their size), so one unlucky point
+  (a crack, a shadow edge) can't darken a whole face;
+- gives a vertex that has no open point the colour of the nearest vertex that has one (or
+  lights it at the prop's lighting origin when it has one, as Valve's does);
+- doesn't let a prop's own faces right next to a point shadow it (on smooth shaded props
+  the vertices at the edge between lit and unlit sides went dark). Shadows one part of a
+  prop casts on another part further away stay, so self-shadowing looks right again;
+- gives the vertex itself four times the bounced light directions (162 instead of 40).
+It takes longer than Valve's (several points per vertex). With -fast each vertex is lit at
+the vertex only. -oldproplighting lights props as Valve's vrad does; -nossprops still turns
+self-shadowing off for all props.
+
+TEXTURE SHADOWS FROM SEE-THROUGH BRUSHES (vrad -textureshadows)
+Valve's vrad leaves see-through brushes (fences, grates, anything with an alpha tested
+texture) out of its shadows completely, so they cast none. With -textureshadows, their
+faces with alpha tested materials ($alphatest) cast shadows with the holes of their texture,
+like the props that cast texture shadows: world brushes, func_detail, func_brush, func_wall
+and func_illusionary (not disabled at the start), and brush entities with
+vrad_brush_cast_shadows. Glass and other translucent materials, water, slime and tool
+textures still let all the light through. Bounced light also passes through the see-through
+parts of fences and foliage now (Valve's vrad blocked it there completely).
+
+DISPLACEMENT SEAMS
+Where a displacement meets a brush face side by side in nearly the same plane (terrain
+running into a flat floor or path), the two are lit separately and a line shows along the
+edge. vrad blends the lightmaps of both within one and a half luxels of the edge they share:
+half way at the edge, fading out away from it. Only where both are flat there (not where the
+displacement's edge is raised or lowered, and not at a displacement meeting a wall). Light
+style 0. -noseamblend turns it off.
+
+STATIC PROPS ARE LIT BIGGEST FIRST
+vrad lights the props with the most vertices first, so the threads don't wait at the end
+for a few big props. Each prop is lit on its own, so the result is the same.
 
 FASTER VVIS
 vvis works out, for every portal, which other portals can be seen through it. It does the

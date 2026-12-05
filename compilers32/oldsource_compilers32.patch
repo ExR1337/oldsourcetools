@@ -1702,7 +1702,7 @@ index a4c698d..38e867c 100644
  extern directlight_t	*freelights;
  
 diff --git a/src/utils/vrad/radial.cpp b/src/utils/vrad/radial.cpp
-index 5dc99b5..4ac8fba 100644
+index 5dc99b5..d15c0ac 100644
 --- a/src/utils/vrad/radial.cpp
 +++ b/src/utils/vrad/radial.cpp
 @@ -680,6 +680,13 @@ void FinalLightFace( int iThread, int facenum )
@@ -1735,8 +1735,562 @@ index 5dc99b5..4ac8fba 100644
  				for( bumpSample = 0; bumpSample < bumpSampleCount; ++bumpSample )
  				{
  					lb[bumpSample].AddLight( v[bumpSample] );
+@@ -880,3 +896,325 @@ void FinalLightFace( int iThread, int facenum )
+ 		}
+ 	}
+ }
++
++
++//-----------------------------------------------------------------------------
++// Old Source compilers: displacement / brush lighting seams
++//
++// Where a displacement meets a brush face side by side in nearly the same plane (terrain
++// running into a flat floor or path), the two are lit separately: different luxel grids,
++// different bounce patches, and the displacement's bounced light is gathered over a wider
++// area. That leaves a visible line along the edge. Here the luxels of both, within one and a
++// half luxels of the edge they share, are blended towards each other's colour: half way at the
++// edge, fading out away from it. Only where both are flat there: the displacement's edge isn't
++// raised or lowered off the brush face's plane and the surfaces face the same way (a
++// displacement meeting a wall is a corner, not a seam). Light style 0; bump mapped lightmaps
++// keep their directions (all four scaled alike). -noseamblend turns it off.
++//-----------------------------------------------------------------------------
++bool g_bNoSeamBlend = false;
++
++struct seamFace_t
++{
++	int		face;
++	int		styleIndex;			// the lightmap of style 0
++	int		bumpCount;			// lightmaps per style
++	Vector	normal;
++	float	dist;
++	Vector	mins, maxs;
++	float	luxelSize;			// world units per luxel
++	CUtlVector<Vector>	points;	// the face's polygon (a displacement's base face)
++};
++
++struct seamAccum_t
++{
++	CUtlVector<Vector>	color;	// the partners' colours, weighted
++	CUtlVector<float>	weight;
++};
++
++static bool MakeSeamFace( int facenum, seamFace_t &sf )
++{
++	dface_t *f = &g_pFaces[facenum];
++	if ( f->lightofs == -1 || f->texinfo < 0 )
++		return false;
++	texinfo_t *tx = &texinfo[f->texinfo];
++	if ( tx->flags & ( SURF_NOLIGHT | SURF_SKY | SURF_NODRAW ) )
++		return false;
++	facelight_t *fl = &facelight[facenum];
++	if ( !fl->luxel || fl->numluxels <= 0 )
++		return false;
++
++	sf.styleIndex = -1;
++	for ( int k = 0; k < MAXLIGHTMAPS && f->styles[k] != 255; k++ )
++	{
++		if ( f->styles[k] == 0 )
++		{
++			sf.styleIndex = k;
++			break;
++		}
++	}
++	if ( sf.styleIndex < 0 )
++		return false;
++
++	sf.face = facenum;
++	sf.bumpCount = ( tx->flags & SURF_BUMPLIGHT ) ? NUM_BUMP_VECTS + 1 : 1;
++	sf.normal = dplanes[f->planenum].normal;
++	sf.dist = dplanes[f->planenum].dist;
++	Vector s( tx->lightmapVecsLuxelsPerWorldUnits[0][0], tx->lightmapVecsLuxelsPerWorldUnits[0][1], tx->lightmapVecsLuxelsPerWorldUnits[0][2] );
++	float luxelsPerUnit = s.Length();
++	sf.luxelSize = ( luxelsPerUnit > 0.0001f ) ? 1.0f / luxelsPerUnit : 16.0f;
++
++	sf.points.RemoveAll();
++	ClearBounds( sf.mins, sf.maxs );
++	for ( int j = 0; j < f->numedges; j++ )
++	{
++		int surfEdge = dsurfedges[f->firstedge + j];
++		unsigned short v = ( surfEdge < 0 ) ? dedges[-surfEdge].v[1] : dedges[surfEdge].v[0];
++		sf.points.AddToTail( dvertexes[v].point );
++		AddPointToBounds( dvertexes[v].point, sf.mins, sf.maxs );
++	}
++	// the luxels too (a displacement's surface rises off its base face)
++	for ( int i = 0; i < fl->numluxels; i++ )
++	{
++		AddPointToBounds( fl->luxel[i], sf.mins, sf.maxs );
++	}
++	return sf.points.Count() >= 3;
++}
++
++// the part [*pA, *pB] that edges a0-a1 and b0-b1 share (on one line, within tolerance)
++static bool SharedSegment( const Vector &a0, const Vector &a1, const Vector &b0, const Vector &b1, Vector *pA, Vector *pB )
++{
++	Vector dir = a1 - a0;
++	float len = VectorNormalize( dir );
++	if ( len < 1.0f )
++		return false;
++	// b's ends on a's line
++	for ( int k = 0; k < 2; k++ )
++	{
++		const Vector &p = k ? b1 : b0;
++		Vector d = p - a0;
++		Vector off = d - dir * DotProduct( d, dir );
++		if ( off.Length() > 0.5f )
++			return false;
++	}
++	float t0 = DotProduct( b0 - a0, dir );
++	float t1 = DotProduct( b1 - a0, dir );
++	float lo = MAX( 0.0f, MIN( t0, t1 ) );
++	float hi = MIN( len, MAX( t0, t1 ) );
++	if ( hi - lo < 1.0f )
++		return false;
++	*pA = a0 + dir * lo;
++	*pB = a0 + dir * hi;
++	return true;
++}
++
++static float DistanceToSegment( const Vector &p, const Vector &a, const Vector &b )
++{
++	Vector ab = b - a;
++	float len2 = ab.LengthSqr();
++	float t = ( len2 > 0.0f ) ? DotProduct( p - a, ab ) / len2 : 0.0f;
++	t = clamp( t, 0.0f, 1.0f );
++	return ( p - ( a + ab * t ) ).Length();
++}
++
++static ColorRGBExp32 *SeamLuxel( const seamFace_t &sf, int bump, int luxel )
++{
++	dface_t *f = &g_pFaces[sf.face];
++	int numluxels = facelight[sf.face].numluxels;
++	return (ColorRGBExp32 *)&( *pdlightdata )[f->lightofs + ( sf.styleIndex * sf.bumpCount + bump ) * numluxels * 4 + luxel * 4];
++}
++
++// the luxels of "from" near the edge a-b take the colour of the nearest luxel of "to"
++static void PairSeamLuxels( const seamFace_t &from, const seamFace_t &to, const Vector &a, const Vector &b,
++	float radius, const seamFace_t &flatFace, seamAccum_t *pAccum )
++{
++	facelight_t *flFrom = &facelight[from.face];
++	facelight_t *flTo = &facelight[to.face];
++
++	// the luxels of "to" near the edge
++	CUtlVector<int> toLuxels;
++	for ( int i = 0; i < flTo->numluxels; i++ )
++	{
++		if ( DistanceToSegment( flTo->luxel[i], a, b ) <= radius * 2.0f )
++			toLuxels.AddToTail( i );
++	}
++	if ( !toLuxels.Count() )
++		return;
++
++	for ( int i = 0; i < flFrom->numluxels; i++ )
++	{
++		const Vector &p = flFrom->luxel[i];
++		float d = DistanceToSegment( p, a, b );
++		if ( d > radius )
++			continue;
++		// flat there: on the brush face's plane, facing the same way
++		if ( fabs( DotProduct( p, flatFace.normal ) - flatFace.dist ) > 2.0f )
++			continue;
++		if ( flFrom->luxelNormals && DotProduct( flFrom->luxelNormals[i], flatFace.normal ) < 0.9f )
++			continue;
++
++		int best = -1;
++		float bestDist = FLT_MAX;
++		for ( int n = 0; n < toLuxels.Count(); n++ )
++		{
++			int j = toLuxels[n];
++			if ( fabs( DotProduct( flTo->luxel[j], flatFace.normal ) - flatFace.dist ) > 2.0f )
++				continue;
++			if ( flTo->luxelNormals && DotProduct( flTo->luxelNormals[j], flatFace.normal ) < 0.9f )
++				continue;
++			float dist = ( flTo->luxel[j] - p ).LengthSqr();
++			if ( dist < bestDist )
++			{
++				bestDist = dist;
++				best = j;
++			}
++		}
++		if ( best < 0 || bestDist > 4.0f * radius * radius )
++			continue;
++
++		Vector partner;
++		ColorRGBExp32ToVector( *SeamLuxel( to, 0, best ), partner );
++		float w = 0.5f * ( 1.0f - d / radius );
++		pAccum->color[i] += partner * w;
++		pAccum->weight[i] += w;
++	}
++}
++
++void BlendDisplacementSeams()
++{
++	if ( g_bNoSeamBlend || !pdlightdata )
++		return;
++
++	CUtlVector<seamFace_t *> disps, brushes;
++	for ( int i = 0; i < numfaces; i++ )
++	{
++		seamFace_t *sf = new seamFace_t;
++		if ( !MakeSeamFace( i, *sf ) )
++		{
++			delete sf;
++			continue;
++		}
++		if ( g_pFaces[i].dispinfo != -1 )
++			disps.AddToTail( sf );
++		else
++			brushes.AddToTail( sf );
++	}
++
++	CUtlVector<seamAccum_t *> accum;
++	accum.SetCount( numfaces );
++	for ( int i = 0; i < numfaces; i++ )
++	{
++		accum[i] = NULL;
++	}
++
++	int numSeams = 0;
++	for ( int d = 0; d < disps.Count(); d++ )
++	{
++		seamFace_t &D = *disps[d];
++		for ( int b = 0; b < brushes.Count(); b++ )
++		{
++			seamFace_t &B = *brushes[b];
++			if ( DotProduct( D.normal, B.normal ) < 0.9f )
++				continue;
++			bool bOverlap = true;
++			for ( int k = 0; k < 3; k++ )
++			{
++				if ( D.mins[k] > B.maxs[k] + 2.0f || D.maxs[k] < B.mins[k] - 2.0f )
++					bOverlap = false;
++			}
++			if ( !bOverlap )
++				continue;
++
++			float radius = 1.5f * MAX( D.luxelSize, B.luxelSize );
++			for ( int i = 0; i < D.points.Count(); i++ )
++			{
++				const Vector &d0 = D.points[i];
++				const Vector &d1 = D.points[( i + 1 ) % D.points.Count()];
++				for ( int j = 0; j < B.points.Count(); j++ )
++				{
++					const Vector &b0 = B.points[j];
++					const Vector &b1 = B.points[( j + 1 ) % B.points.Count()];
++					Vector a, z;
++					if ( !SharedSegment( d0, d1, b0, b1, &a, &z ) )
++						continue;
++					// the edge must lie in the brush face's plane
++					if ( fabs( DotProduct( a, B.normal ) - B.dist ) > 1.0f || fabs( DotProduct( z, B.normal ) - B.dist ) > 1.0f )
++						continue;
++
++					for ( int pass = 0; pass < 2; pass++ )
++					{
++						seamFace_t &from = pass ? B : D;
++						seamFace_t &to = pass ? D : B;
++						seamAccum_t *&pAccum = accum[from.face];
++						if ( !pAccum )
++						{
++							pAccum = new seamAccum_t;
++							int n = facelight[from.face].numluxels;
++							pAccum->color.SetCount( n );
++							pAccum->weight.SetCount( n );
++							for ( int l = 0; l < n; l++ )
++							{
++								pAccum->color[l].Init();
++								pAccum->weight[l] = 0.0f;
++							}
++						}
++						PairSeamLuxels( from, to, a, z, radius, B, pAccum );
++					}
++					++numSeams;
++				}
++			}
++		}
++	}
++
++	// the blend, from the colours all the pairs were made with
++	int numLuxels = 0;
++	CUtlVector<seamFace_t *> all;
++	all.AddVectorToTail( disps );
++	all.AddVectorToTail( brushes );
++	for ( int n = 0; n < all.Count(); n++ )
++	{
++		seamFace_t &sf = *all[n];
++		seamAccum_t *pAccum = accum[sf.face];
++		if ( !pAccum )
++			continue;
++		int numluxels = facelight[sf.face].numluxels;
++		for ( int i = 0; i < numluxels; i++ )
++		{
++			float w = pAccum->weight[i];
++			if ( w <= 0.0f )
++				continue;
++			Vector partner = pAccum->color[i] * ( 1.0f / w );
++			if ( w > 0.5f )
++				w = 0.5f;
++
++			Vector own;
++			ColorRGBExp32ToVector( *SeamLuxel( sf, 0, i ), own );
++			Vector blended = own * ( 1.0f - w ) + partner * w;
++			VectorToColorRGBExp32( blended, *SeamLuxel( sf, 0, i ) );
++
++			// a bumped lightmap's other lightmaps change by as much
++			for ( int bump = 1; bump < sf.bumpCount; bump++ )
++			{
++				Vector c;
++				ColorRGBExp32ToVector( *SeamLuxel( sf, bump, i ), c );
++				for ( int k = 0; k < 3; k++ )
++				{
++					if ( own[k] > 0.0001f )
++						c[k] *= blended[k] / own[k];
++					else
++						c[k] = blended[k];
++				}
++				VectorToColorRGBExp32( c, *SeamLuxel( sf, bump, i ) );
++			}
++			++numLuxels;
++		}
++	}
++
++	if ( numSeams )
++	{
++		Msg( "Displacement seams: %d edges shared with brush faces, %d luxels blended\n", numSeams, numLuxels );
++	}
++
++	accum.PurgeAndDeleteElements();
++	disps.PurgeAndDeleteElements();
++	brushes.PurgeAndDeleteElements();
++}
+diff --git a/src/utils/vrad/trace.cpp b/src/utils/vrad/trace.cpp
+index e0926e2..74da81d 100644
+--- a/src/utils/vrad/trace.cpp
++++ b/src/utils/vrad/trace.cpp
+@@ -501,6 +501,8 @@ void AddBrushToRaytraceEnvironment( dbrush_t *pBrush, const VMatrix &xform )
+ 		dplane_t *plane = &dplanes[side->planenum];
+ 		texinfo_t *tx = &texinfo[side->texinfo];
+ 		winding_t *w = BaseWindingForPlane (plane->normal, plane->dist);
++		// Old Source compilers: the brush side's front (out of the brush)
++		Vector front = xform.ApplyRotation( plane->normal );
+ 
+ 		if ( tx->flags & SURF_SKY || side->dispinfo )
+ 			continue;
+@@ -524,7 +526,7 @@ void AddBrushToRaytraceEnvironment( dbrush_t *pBrush, const VMatrix &xform )
+ 				v2 = xform.VMul4x3(w->p[j]);
+ 				Vector fullCoverage;
+ 				fullCoverage.x = 1.0f;
+-				g_RtEnv.AddTriangle(TRACE_ID_OPAQUE, v0, v1, v2, fullCoverage);
++				g_RtEnv.AddTriangle(TRACE_ID_OPAQUE, v0, v1, v2, fullCoverage, RayTraceFrontFlag( v0, v1, v2, front ), 0);
+ 			}
+ 			FreeWinding( w );
+ 		}
+@@ -532,6 +534,131 @@ void AddBrushToRaytraceEnvironment( dbrush_t *pBrush, const VMatrix &xform )
+ }
+ 
+ 
++//-----------------------------------------------------------------------------
++// Old Source compilers: texture shadows for see-through brushes
++//
++// Valve's vrad leaves see-through brushes (fences, grates, anything with an alpha tested
++// texture: vbsp makes them windows or grates, not solid) out of the ray tracer, so they cast
++// no shadow at all. With -textureshadows, their faces with alpha tested materials go in as
++// see-through triangles, like the props that cast texture shadows: light passes where the
++// texture is see-through and is blocked where it isn't. Faces with tool textures, glass and
++// other translucent materials, water and slime still let all the light through.
++//-----------------------------------------------------------------------------
++static int s_nSeeThroughTriangles = 0;
++
++void GetBrushes_r( int node, CUtlVector<int> &list );
++
++void AddSeeThroughBrushToRaytraceEnvironment( dbrush_t *pBrush, const VMatrix &xform )
++{
++	if ( !g_bTextureShadows )
++		return;
++	if ( pBrush->contents & ( MASK_OPAQUE | CONTENTS_WATER | CONTENTS_SLIME ) )
++		return;		// solid brushes are already in; water and slime let the light through
++
++	for ( int i = 0; i < pBrush->numsides; i++ )
++	{
++		dbrushside_t *side = &dbrushsides[pBrush->firstside + i];
++		if ( side->bevel || side->dispinfo || side->texinfo < 0 || side->texinfo >= texinfo.Count() )
++			continue;
++		texinfo_t *tx = &texinfo[side->texinfo];
++		if ( tx->flags & ( SURF_SKY | SURF_NODRAW | SURF_SKIP | SURF_HINT | SURF_TRIGGER ) )
++			continue;
++		if ( tx->texdata < 0 || tx->texdata >= numtexdata )
++			continue;
++		dtexdata_t *pTexData = &dtexdata[tx->texdata];
++		if ( pTexData->width <= 0 || pTexData->height <= 0 )
++			continue;
++
++		char szPath[MAX_PATH];
++		Q_snprintf( szPath, sizeof( szPath ), "materials/%s.vmt", TexDataStringTable_GetString( pTexData->nameStringTableID ) );
++		Q_FixSlashes( szPath, CORRECT_PATH_SEPARATOR );
++		int shadowTexture = BrushShadowTexture( szPath );
++		if ( shadowTexture < 0 )
++			continue;		// not alpha tested
++
++		// the side's polygon, as Valve's AddBrushToRaytraceEnvironment makes it
++		dplane_t *plane = &dplanes[side->planenum];
++		Vector front = xform.ApplyRotation( plane->normal );
++		winding_t *w = BaseWindingForPlane( plane->normal, plane->dist );
++		for ( int j = 0; j < pBrush->numsides && w; j++ )
++		{
++			if ( i == j )
++				continue;
++			dbrushside_t *pOtherSide = &dbrushsides[pBrush->firstside + j];
++			if ( pOtherSide->bevel )
++				continue;
++			dplane_t *pOther = &dplanes[pOtherSide->planenum ^ 1];
++			ChopWindingInPlace( &w, pOther->normal, pOther->dist, 0 );
++		}
++		if ( !w )
++			continue;
++
++		for ( int j = 2; j < w->numpoints; j++ )
++		{
++			Vector local[3] = { w->p[0], w->p[j - 1], w->p[j] };
++			Vector world[3];
++			Vector2D uv[3];
++			for ( int k = 0; k < 3; k++ )
++			{
++				world[k] = xform.VMul4x3( local[k] );
++				// the face's texture coordinates, as the game makes them (in the brush model's
++				// own space)
++				const float *s = tx->textureVecsTexelsPerWorldUnits[0];
++				const float *t = tx->textureVecsTexelsPerWorldUnits[1];
++				uv[k].x = ( local[k].x * s[0] + local[k].y * s[1] + local[k].z * s[2] + s[3] ) / pTexData->width;
++				uv[k].y = ( local[k].x * t[0] + local[k].y * t[1] + local[k].z * t[2] + t[3] ) / pTexData->height;
++			}
++			// the triangle's normal points out of the brush
++			if ( RayTraceFrontFlag( world[0], world[1], world[2], front ) )
++			{
++				Vector tmp = world[1]; world[1] = world[2]; world[2] = tmp;
++				Vector2D tmpUV = uv[1]; uv[1] = uv[2]; uv[2] = tmpUV;
++			}
++			int materialIndex = AddBrushShadowMaterial( shadowTexture, uv[0], uv[1], uv[2] );
++			Vector coverage;
++			coverage.Init( 0.5f, 0.0f, 0.0f );
++			g_RtEnv.AddTriangle( TRACE_ID_OPAQUE, world[0], world[1], world[2], coverage,
++				FCACHETRI_TRANSPARENT | FCACHETRI_OLDSOURCE_TWOSIDED, materialIndex );
++			++s_nSeeThroughTriangles;
++		}
++		FreeWinding( w );
++	}
++}
++
++// the see-through faces of brush entities that stay where they are (fences made as func_brush,
++// func_wall or func_illusionary); entities with vrad_brush_cast_shadows get them with their
++// other faces (AddBrushes)
++static void AddSeeThroughBrushEntities()
++{
++	for ( int i = 0; i < num_entities; i++ )
++	{
++		entity_t *ent = &entities[i];
++		if ( IntForKey( ent, "vrad_brush_cast_shadows" ) != 0 )
++			continue;
++		const char *pClass = ValueForKey( ent, "classname" );
++		if ( Q_stricmp( pClass, "func_brush" ) && Q_stricmp( pClass, "func_wall" ) && Q_stricmp( pClass, "func_illusionary" ) )
++			continue;
++		if ( IntForKey( ent, "StartDisabled" ) != 0 || IntForKey( ent, "rendermode" ) == 10 )
++			continue;		// not drawn at the start
++		dmodel_t *pModel = BrushmodelForEntity( ent );
++		if ( !pModel )
++			continue;
++		Vector origin;
++		QAngle angles;
++		GetVectorForKey( ent, "origin", origin );
++		GetAnglesForKey( ent, "angles", angles );
++		VMatrix xform;
++		xform.SetupMatrixOrgAngles( origin, angles );
++		CUtlVector<int> brushList;
++		GetBrushes_r( pModel->headnode, brushList );
++		for ( int j = 0; j < brushList.Count(); j++ )
++		{
++			AddSeeThroughBrushToRaytraceEnvironment( &dbrushes[brushList[j]], xform );
++		}
++	}
++}
++
++
+ // recurse the bsp and build a list of brushes at the leaves under this node
+ void GetBrushes_r( int node, CUtlVector<int> &list )
+ {
+@@ -569,6 +696,8 @@ void AddBrushes( dmodel_t *pModel, const VMatrix &xform )
+ 		{
+ 			int ndxBrush = brushList[i];
+ 			AddBrushToRaytraceEnvironment( &dbrushes[ndxBrush], xform );
++			// Old Source compilers: and its see-through faces (-textureshadows)
++			AddSeeThroughBrushToRaytraceEnvironment( &dbrushes[ndxBrush], xform );
+ 		}
+ 	}
+ }
+@@ -607,6 +736,15 @@ void AddBrushesForRayTrace( void )
+ 	{
+ 		dbrush_t *brush = &dbrushes[brushList[i]];
+ 		AddBrushToRaytraceEnvironment ( brush, identity );
++		// Old Source compilers: see-through brushes cast texture shadows (-textureshadows)
++		AddSeeThroughBrushToRaytraceEnvironment( brush, identity );
++	}
++
++	// Old Source compilers: and see-through brush entities
++	AddSeeThroughBrushEntities();
++	if ( g_bTextureShadows )
++	{
++		Msg( "Texture shadows: %d triangles of see-through brushes cast them\n", s_nSeeThroughTriangles );
+ 	}
+ 
+ 	for ( int i = 0; i < dmodels[0].numfaces; i++ )
+diff --git a/src/utils/vrad/vismat.cpp b/src/utils/vrad/vismat.cpp
+index ca9398e..e6c982c 100644
+--- a/src/utils/vrad/vismat.cpp
++++ b/src/utils/vrad/vismat.cpp
+@@ -78,12 +78,43 @@ CTransferMaker::~CTransferMaker()
+ 	free (m_pRecieverPatches );
+ }
+ 
++// Old Source compilers: light between two patches that a see-through triangle (texture
++// shadows: props and brushes with alpha tested textures) seems to block is traced again,
++// passing through the see-through texels, so fences and foliage don't stop bounced light
++// where they are see-through. The ray stream can't do that (it takes no callback). The ray is
++// the one TestPatchToPatch makes.
++static bool PassesSeeThrough( const RayTracingSingleResult &result, int ndxShooter, int ndxReciever )
++{
++	if ( !g_bTextureShadows || result.HitID == -1 )
++		return false;
++	if ( !( g_RtEnv.OptimizedTriangleList[result.HitID].m_Data.m_IntersectData.m_nFlags & FCACHETRI_TRANSPARENT ) )
++		return false;
++
++	CPatch *patch = &g_Patches.Element( ndxShooter );
++	CPatch *patch2 = &g_Patches.Element( ndxReciever );
++	Vector p1, p2;
++	VectorAdd( patch->origin, patch->normal, p1 );
++	VectorAdd( patch2->origin, patch2->normal, p2 );
++	Vector dir = p2 - p1;
++	float length = VectorNormalize( dir );
++	if ( length <= 0.0f )
++		return false;
++
++	FourRays rays;
++	rays.origin.DuplicateVector( p1 );
++	rays.direction.DuplicateVector( dir );
++	RayTracingResult rt;
++	g_RtEnv.Trace4Rays( rays, Four_Zeros, ReplicateX4( length ), &rt, -1, AlphaTestCallback() );
++	return rt.HitIds[0] == -1 || rt.HitDistance.m128_f32[0] >= length;
++}
++
+ void CTransferMaker::Finish()
+ {
+ 	g_RtEnv.FinishRayStream( m_RayStream );
+ 	for ( int i = 0; i < m_nTests; ++i )
+ 	{
+-		if ( m_pResults[i].HitID == -1 || m_pResults[i].HitDistance >= m_pResults[i].ray_length )
++		if ( m_pResults[i].HitID == -1 || m_pResults[i].HitDistance >= m_pResults[i].ray_length ||
++			PassesSeeThrough( m_pResults[i], m_pShooterPatches[i], m_pRecieverPatches[i] ) )
+ 		{
+ 			MakeTransfer( m_pShooterPatches[i], m_pRecieverPatches[i], m_AllTransfers );
+ 		}
 diff --git a/src/utils/vrad/vrad.cpp b/src/utils/vrad/vrad.cpp
-index a7cba1c..a4c4211 100644
+index a7cba1c..ceb3a1b 100644
 --- a/src/utils/vrad/vrad.cpp
 +++ b/src/utils/vrad/vrad.cpp
 @@ -19,6 +19,7 @@
@@ -1930,7 +2484,20 @@ index a7cba1c..a4c4211 100644
  			// spread light around
  			BounceLight ();
  		}
-@@ -2372,6 +2535,55 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
+@@ -2081,7 +2244,12 @@ bool RadWorld_Go()
+ 		// blend bounced light into direct light and save
+ 		VMPI_SetCurrentStage( "FinalLightFace" );
+ 		if ( !g_bUseMPI || g_bMPIMaster )
++		{
+ 			RunThreadsOnIndividual (numfaces, true, FinalLightFace);
++
++			// Old Source compilers: no lighting line where displacements meet brush faces
++			BlendDisplacementSeams();
++		}
+ 		
+ 		// Distribute the lighting data to workers.
+ 		VMPI_DistributeLightData();
+@@ -2372,10 +2540,69 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
  		{
  			g_bStaticPropPolys = true;
  		}
@@ -1986,7 +2553,21 @@ index a7cba1c..a4c4211 100644
  		else if ( !Q_stricmp( argv[i], "-nossprops" ) )
  		{
  			g_bDisablePropSelfShadowing = true;
-@@ -2825,6 +3037,19 @@ void PrintUsage( int argc, char **argv )
+ 		}
++		else if ( !Q_stricmp( argv[i], "-noseamblend" ) )
++		{
++			// Old Source compilers: no blending where displacements meet brush faces
++			g_bNoSeamBlend = true;
++		}
++		else if ( !Q_stricmp( argv[i], "-oldproplighting" ) )
++		{
++			// Old Source compilers: static prop vertex lighting as Valve's vrad does it
++			g_bOldPropLighting = true;
++		}
+ 		else if ( !Q_stricmp( argv[i], "-textureshadows" ) )
+ 		{
+ 			g_bTextureShadows = true;
+@@ -2825,11 +3052,28 @@ void PrintUsage( int argc, char **argv )
  		"                          light across a wider area.\n"
          "  -StaticPropLighting   : generate backed static prop vertex lighting\n"
          "  -StaticPropPolys   : Perform shadow tests of static props at polygon precision\n"
@@ -2006,7 +2587,16 @@ index a7cba1c..a4c4211 100644
          "  -OnlyStaticProps   : Only perform direct static prop lighting (vrad debug option)\n"
  		"  -StaticPropNormals : when lighting static props, just show their normal vector\n"
  		"  -textureshadows : Allows texture alpha channels to block light - rays intersecting alpha surfaces will sample the texture\n"
-@@ -2865,9 +3090,9 @@ void PrintUsage( int argc, char **argv )
+ 		"  -noskyboxrecurse : Turn off recursion into 3d skybox (skybox shadows on world)\n"
+ 		"  -nossprops      : Globally disable self-shadowing on static props\n"
++		"  -noseamblend    : Don't blend the lightmaps where displacements meet brush faces.\n"
++		"  -oldproplighting: Static prop vertex lighting as Valve's vrad does it (each vertex\n"
++		"                    lit at the vertex alone, black where it is sunk into displacements\n"
++		"                    or other props).\n"
+ 		"\n"
+ #if 1 // Disabled for the initial SDK release with VMPI so we can get feedback from selected users.
+ 		);
+@@ -2865,9 +3109,9 @@ void PrintUsage( int argc, char **argv )
  int RunVRAD( int argc, char **argv )
  {
  #if defined(_MSC_VER) && ( _MSC_VER >= 1310 )
@@ -2018,7 +2608,7 @@ index a7cba1c..a4c4211 100644
  #endif
  
  	Msg("\n      Valve Radiosity Simulator     \n");
-@@ -2883,6 +3108,9 @@ int RunVRAD( int argc, char **argv )
+@@ -2883,6 +3127,9 @@ int RunVRAD( int argc, char **argv )
  		CmdLib_Exit( 1 );
  	}
  
@@ -2029,10 +2619,10 @@ index a7cba1c..a4c4211 100644
  
  	if ( (! onlydetail) && (! g_bOnlyStaticProps ) )
 diff --git a/src/utils/vrad/vrad.h b/src/utils/vrad/vrad.h
-index 95fcd15..d26402d 100644
+index 95fcd15..0050ec5 100644
 --- a/src/utils/vrad/vrad.h
 +++ b/src/utils/vrad/vrad.h
-@@ -290,6 +290,35 @@ extern bool g_bTextureShadows;
+@@ -290,6 +290,68 @@ extern bool g_bTextureShadows;
  extern bool g_bShowStaticPropNormals;
  extern bool g_bDisablePropSelfShadowing;
  
@@ -2065,14 +2655,108 @@ index 95fcd15..d26402d 100644
 +void PrepareStaticPropBounce();
 +bool StaticPropBounceRadiance( int nProp, const Vector &pos, const Vector &normal, int iThread, Vector &radiance );
 +
++// Old Source compilers: static prop vertex lighting (vradstaticprops.cpp). Each vertex is lit
++// from several points (the vertex and the middle of each triangle around it), points buried in
++// displacements or other props are left out, and a prop's own faces right next to a point
++// don't shadow it. -oldproplighting lights props as Valve's vrad does.
++extern bool g_bOldPropLighting;
++
++// Old Source compilers: ray tracer triangle sides. A triangle's normal comes from its vertex
++// order; raytrace.h's FCACHETRI_NEGATIVE_NORMAL (which the tracer itself doesn't use) marks a
++// triangle whose normal points to its back, and FCACHETRI_OLDSOURCE_TWOSIDED one that has no
++// front or back (see-through brushes). Used to tell when a point is buried inside something.
++#define FCACHETRI_OLDSOURCE_TWOSIDED	0x04
++
++// the flag a triangle needs so that its normal points to the side "front" points to
++inline unsigned short RayTraceFrontFlag( const Vector &v0, const Vector &v1, const Vector &v2, const Vector &front )
++{
++	Vector n = CrossProduct( v1 - v0, v2 - v0 );
++	return ( DotProduct( n, front ) < 0.0f ) ? FCACHETRI_NEGATIVE_NORMAL : 0;
++}
++
++// Old Source compilers: texture shadows for see-through brushes (trace.cpp): the shadow texture
++// of an alpha tested material ("materials/....vmt"), -1 if it isn't one; and a triangle's
++// texture coordinates in it (vradstaticprops.cpp)
++int BrushShadowTexture( const char *pMaterialPath );
++int AddBrushShadowMaterial( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 );
++
++// Old Source compilers: blends the lightmaps where displacements meet brush faces (radial.cpp)
++extern bool g_bNoSeamBlend;
++void BlendDisplacementSeams();
++
++// ComputeIndirectLightingAtPoint with a number of directions of its own
++void ComputeIndirectLightingAtPointSamples( Vector &position, Vector &normal, Vector &outColor,
++	int iThread, int nSamples, bool bIgnoreNormals );
++
  extern CUtlVector<char const *> g_NonShadowCastingMaterialStrings;
  extern void ForceTextureShadowsOnModel( const char *pModelName );
  extern bool IsModelTextureShadowsForced( const char *pModelName );
+diff --git a/src/utils/vrad/vrad_dispcoll.cpp b/src/utils/vrad/vrad_dispcoll.cpp
+index 2edd1ca..ffb49fb 100644
+--- a/src/utils/vrad/vrad_dispcoll.cpp
++++ b/src/utils/vrad/vrad_dispcoll.cpp
+@@ -1075,6 +1075,8 @@ void CVRADDispColl::AddPolysForRayTrace( void )
+ 
+ 		Vector fullCoverage;
+ 		fullCoverage.x = 1.0f;
+-		g_RtEnv.AddTriangle( TRACE_ID_OPAQUE, m_aVerts[v[0]], m_aVerts[v[1]], m_aVerts[v[2]], fullCoverage );
++		// Old Source compilers: which side is the front (the collision normal points there)
++		unsigned short flags = RayTraceFrontFlag( m_aVerts[v[0]], m_aVerts[v[1]], m_aVerts[v[2]], tri->m_vecNormal );
++		g_RtEnv.AddTriangle( TRACE_ID_OPAQUE, m_aVerts[v[0]], m_aVerts[v[1]], m_aVerts[v[2]], fullCoverage, flags, 0 );
+ 	}
+ }
+\ No newline at end of file
+diff --git a/src/utils/vrad/vraddetailprops.cpp b/src/utils/vrad/vraddetailprops.cpp
+index 9323259..56b5c1d 100644
+--- a/src/utils/vrad/vraddetailprops.cpp
++++ b/src/utils/vrad/vraddetailprops.cpp
+@@ -659,18 +659,25 @@ static void ComputeAmbientLightingAtPoint( int iThread, const Vector &origin, Ve
+ void ComputeIndirectLightingAtPoint( Vector &position, Vector &normal, Vector &outColor,
+ 									 int iThread, bool force_fast, bool bIgnoreNormals )
+ {
+-	Ray_t			ray;
+-	CLightSurface	surfEnum(iThread);
+-
+-	outColor.Init();
+-
+-	
+ 	int nSamples = NUMVERTEXNORMALS;
+ 	if ( do_fast || force_fast )
+ 		nSamples /= 4;
+ 	else
+ 		nSamples *= g_flSkySampleScale;
+ 
++	ComputeIndirectLightingAtPointSamples( position, normal, outColor, iThread, nSamples, bIgnoreNormals );
++}
++
++// Old Source compilers: Valve's ComputeIndirectLightingAtPoint, with the number of directions
++// given (static props use more for the vertex itself, see vradstaticprops.cpp)
++void ComputeIndirectLightingAtPointSamples( Vector &position, Vector &normal, Vector &outColor,
++	int iThread, int nSamples, bool bIgnoreNormals )
++{
++	Ray_t			ray;
++	CLightSurface	surfEnum(iThread);
++
++	outColor.Init();
++
+ 	float totalDot = 0;
+ 	DirectionalSampler_t sampler;
+ 	for (int j = 0; j < nSamples; j++)
 diff --git a/src/utils/vrad/vradstaticprops.cpp b/src/utils/vrad/vradstaticprops.cpp
-index f4f04a6..1024e03 100644
+index f4f04a6..45acaf5 100644
 --- a/src/utils/vrad/vradstaticprops.cpp
 +++ b/src/utils/vrad/vradstaticprops.cpp
-@@ -95,6 +95,10 @@ public:
+@@ -29,6 +29,9 @@
+ #include "materialsystem/hardwareverts.h"
+ #include "byteswap.h"
+ #include "mpivrad.h"
++#include "mathlib/anorms.h"
++
++static void MakeBuriedDirections();
+ #include "vtf/vtf.h"
+ #include "tier1/utldict.h"
+ #include "tier1/utlsymbol.h"
+@@ -95,6 +98,10 @@ public:
  	// iterate all the instanced static props and compute their vertex lighting
  	void ComputeLighting( int iThread );
  
@@ -2083,7 +2767,7 @@ index f4f04a6..1024e03 100644
  private:
  	// VMPI stuff.
  	static void VMPI_ProcessStaticProp_Static( int iThread, uint64 iStaticProp, MessageBuffer *pBuf );
-@@ -108,7 +112,7 @@ private:
+@@ -108,7 +115,7 @@ private:
  
  	// Methods associated with unserializing static props
  	void UnserializeModelDict( CUtlBuffer& buf );
@@ -2092,7 +2776,7 @@ index f4f04a6..1024e03 100644
  	void UnserializeStaticProps();
  
  	// Creates a collision model
-@@ -147,6 +151,7 @@ private:
+@@ -147,6 +154,7 @@ private:
  		CUtlVector<MeshData_t>	m_MeshData;
  		int                     m_Flags;
  		bool					m_bLightingOriginValid;
@@ -2100,18 +2784,156 @@ index f4f04a6..1024e03 100644
  	};
  
  	// Enumeration context
-@@ -162,6 +167,10 @@ private:
+@@ -162,9 +170,24 @@ private:
  
  	bool m_bIgnoreStaticPropTrace;
  
 +	// Old Source compilers: the colour each prop reflects (-propbounce); 0 = it doesn't
 +	CUtlVector<Vector>				m_BounceReflectivity;
++
++	// Old Source compilers: per prop, whether its ray tracer triangles know their front
++	// (AddPolysForRayTrace; props shown as boxes don't)
++	CUtlVector<bool>				m_PropFrontKnown;
 +	Vector ModelReflectivity( studiohdr_t *pHdr, int skin, bool &bFound );
 +
  	void ComputeLighting( CStaticProp &prop, int iThread, int prop_index, CComputeStaticPropLightingResults *pResults );
  	void ApplyLightingToStaticProp( CStaticProp &prop, const CComputeStaticPropLightingResults *pResults );
  
-@@ -850,15 +859,94 @@ void CVradStaticPropMgr::UnserializeModelDict( CUtlBuffer& buf )
++	// Old Source compilers: static prop vertex lighting (see the end of this file);
++	// ComputeLightingValve is Valve's (-oldproplighting)
++	void ComputeLightingValve( CStaticProp &prop, int iThread, int prop_index, CComputeStaticPropLightingResults *pResults );
++	bool IsPointBuried( const Vector &pos, int prop_index );
++	bool LightPropSample( CStaticProp &prop, int prop_index, int iThread, const Vector &pos, const Vector &normal,
++		float selfBias, int nIndirectSamples, bool bCheckBuried, Vector &color );
++
+ 	void SerializeLighting();
+ 	void AddPolysForRayTrace();
+ 	void BuildTriList( CStaticProp &prop );
+@@ -593,6 +616,97 @@ public:
+ 		}
+ 	}
+ 	
++	// Old Source compilers: texture shadows for see-through brushes. The shadow texture of an
++	// alpha tested material (patch materials followed); -1 if the material isn't alpha tested
++	// (glass and other translucent materials let all the light through, as in Valve's vrad) or
++	// its texture can't be read
++	int FindOrLoadAlphaTested( const char *pMaterialPath )
++	{
++		int cached = m_BrushMaterials.Find( pMaterialPath );
++		if ( cached != m_BrushMaterials.InvalidIndex() )
++			return m_BrushMaterials[cached];
++
++		int result = -1;
++		char szBase[MAX_PATH];
++		szBase[0] = 0;
++		bool bAlphaTest = false, bNoCull = false;
++		if ( ReadShadowKeys( pMaterialPath, szBase, sizeof( szBase ), bAlphaTest, bNoCull, 0 ) && bAlphaTest && szBase[0] )
++		{
++			int w, h;
++			bool bClampU = false;
++			bool bClampV = false;
++			unsigned char *pImageBits = LoadVTFRGB8888( szBase, &w, &h, &bClampU, &bClampV );
++			if ( pImageBits )
++			{
++				char szKey[MAX_PATH + 8];
++				Q_snprintf( szKey, sizeof( szKey ), "%s|brush", pMaterialPath );
++				int index = m_Textures.Insert( szKey );
++				m_Textures[index].InitFromRGB8888( w, h, pImageBits );
++				m_Textures[index].allowBackface = true;
++				m_Textures[index].clampU = bClampU;
++				m_Textures[index].clampV = bClampV;
++				delete[] pImageBits;
++				result = index;
++			}
++		}
++		m_BrushMaterials.Insert( pMaterialPath, result );
++		return result;
++	}
++
++	// $basetexture, $alphatest and $nocull of a material, following patch materials
++	static void ApplyShadowKeys( KeyValues *pKeys, char *pBase, int baseLen, bool &bAlphaTest, bool &bNoCull )
++	{
++		const char *pTexture = pKeys->GetString( "$basetexture", NULL );
++		if ( pTexture && *pTexture )
++			Q_strncpy( pBase, pTexture, baseLen );
++		KeyValues *pKey = pKeys->FindKey( "$alphatest" );
++		if ( pKey )
++			bAlphaTest = pKey->GetInt() != 0;
++		pKey = pKeys->FindKey( "$nocull" );
++		if ( pKey )
++			bNoCull = pKey->GetInt() != 0;
++	}
++
++	static bool ReadShadowKeys( const char *pPath, char *pBase, int baseLen, bool &bAlphaTest, bool &bNoCull, int depth )
++	{
++		if ( depth > 4 )
++			return false;
++		CUtlBuffer buf( 0, 0, CUtlBuffer::TEXT_BUFFER );
++		if ( !LoadFileIntoBuffer( buf, pPath ) )
++			return false;
++		bool bOk = false;
++		KeyValues *pVMT = new KeyValues( "vmt" );
++		if ( pVMT->LoadFromBuffer( pPath, buf ) )
++		{
++			if ( !Q_stricmp( pVMT->GetName(), "patch" ) )
++			{
++				const char *pInclude = pVMT->GetString( "include", NULL );
++				if ( pInclude && *pInclude )
++				{
++					char szInclude[MAX_PATH];
++					Q_strncpy( szInclude, pInclude, sizeof( szInclude ) );
++					Q_FixSlashes( szInclude, CORRECT_PATH_SEPARATOR );
++					bOk = ReadShadowKeys( szInclude, pBase, baseLen, bAlphaTest, bNoCull, depth + 1 );
++				}
++				for ( KeyValues *pSub = pVMT->GetFirstTrueSubKey(); pSub; pSub = pSub->GetNextTrueSubKey() )
++				{
++					if ( !Q_stricmp( pSub->GetName(), "insert" ) || !Q_stricmp( pSub->GetName(), "replace" ) )
++					{
++						ApplyShadowKeys( pSub, pBase, baseLen, bAlphaTest, bNoCull );
++						bOk = true;
++					}
++				}
++			}
++			else
++			{
++				ApplyShadowKeys( pVMT, pBase, baseLen, bAlphaTest, bNoCull );
++				bOk = true;
++			}
++		}
++		pVMT->deleteThis();
++		return bOk;
++	}
++
+ 	int AddMaterialEntry( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 )
+ 	{
+ 		int index = m_MaterialEntries.AddToTail();
+@@ -704,12 +818,25 @@ public:
+ 	// this is the list of textures we've loaded
+ 	// only load each one once
+ 	CUtlDict< alphatexture_t, unsigned short > m_Textures;
++	// Old Source compilers: material path -> shadow texture for brushes (-1: none)
++	CUtlDict< int, unsigned short > m_BrushMaterials;
+ 	CUtlVector<materialentry_t> m_MaterialEntries;
+ };
+ 
+ // global to keep the shadow-casting texture list and their alpha bits
+ CShadowTextureList g_ShadowTextureList;
+ 
++// Old Source compilers: texture shadows for see-through brushes (trace.cpp)
++int BrushShadowTexture( const char *pMaterialPath )
++{
++	return g_ShadowTextureList.FindOrLoadAlphaTested( pMaterialPath );
++}
++
++int AddBrushShadowMaterial( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 )
++{
++	return g_ShadowTextureList.AddMaterialEntry( shadowTextureIndex, t0, t1, t2 );
++}
++
+ float ComputeCoverageFromTexture( float b0, float b1, float b2, int32 hitID )
+ {
+ 	const float alphaScale = 1.0f / 255.0f;
+@@ -850,15 +977,94 @@ void CVradStaticPropMgr::UnserializeModelDict( CUtlBuffer& buf )
  	}
  }
  
@@ -2208,7 +3030,7 @@ index f4f04a6..1024e03 100644
  		
  		VectorCopy( lump.m_Origin, m_StaticProps[i].m_Origin );
  		VectorCopy( lump.m_Angles, m_StaticProps[i].m_Angles );
-@@ -867,6 +955,7 @@ void CVradStaticPropMgr::UnserializeModels( CUtlBuffer& buf )
+@@ -867,6 +1073,7 @@ void CVradStaticPropMgr::UnserializeModels( CUtlBuffer& buf )
  		m_StaticProps[i].m_ModelIdx = lump.m_PropType;
  		m_StaticProps[i].m_Handle = TREEDATA_INVALID_HANDLE;
  		m_StaticProps[i].m_Flags = lump.m_Flags;
@@ -2216,7 +3038,7 @@ index f4f04a6..1024e03 100644
  	}
  }
  
-@@ -882,7 +971,8 @@ void CVradStaticPropMgr::UnserializeStaticProps()
+@@ -882,7 +1089,8 @@ void CVradStaticPropMgr::UnserializeStaticProps()
  	if (!size)
  		return;
  
@@ -2226,7 +3048,7 @@ index f4f04a6..1024e03 100644
  	{
  		Error( "Cannot load the static props... encountered a stale map version. Re-vbsp the map." );
  	}
-@@ -896,7 +986,7 @@ void CVradStaticPropMgr::UnserializeStaticProps()
+@@ -896,7 +1104,7 @@ void CVradStaticPropMgr::UnserializeStaticProps()
  		int count = buf.GetInt();
  		buf.SeekGet( CUtlBuffer::SEEK_CURRENT, count * sizeof(StaticPropLeafLump_t) );
  
@@ -2235,7 +3057,16 @@ index f4f04a6..1024e03 100644
  	}
  }
  
-@@ -1173,10 +1263,21 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
+@@ -1086,7 +1294,7 @@ void CVradStaticPropMgr::ApplyLightingToStaticProp( CStaticProp &prop, const CCo
+ // sources at each ray termination. Use the winding data to distribute the unique vertexes
+ // into the rendering layout.
+ //-----------------------------------------------------------------------------
+-void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int prop_index, CComputeStaticPropLightingResults *pResults )
++void CVradStaticPropMgr::ComputeLightingValve( CStaticProp &prop, int iThread, int prop_index, CComputeStaticPropLightingResults *pResults )
+ {
+ 	CUtlVector<badVertex_t>		badVerts;
+ 
+@@ -1173,10 +1381,21 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
  						else
  						{
  							if (numbounce >= 1)
@@ -2257,7 +3088,167 @@ index f4f04a6..1024e03 100644
  						}
  						
  						colorVerts[numVertexes].m_bValid = true;
-@@ -1913,3 +2014,262 @@ const vertexFileHeader_t * mstudiomodel_t::CacheVertexData( void *pModelData )
+@@ -1429,6 +1648,23 @@ void CVradStaticPropMgr::ComputeLightingForProp( int iThread, int iStaticProp )
+ 	ApplyLightingToStaticProp( m_StaticProps[iStaticProp], &results );
+ }
+ 
++// Old Source compilers: the props in the order they are lit, the ones with the most vertices
++// first, so the threads don't wait at the end for a few big props (each prop is lit on its own,
++// so the order changes nothing in the result)
++static CUtlVector<int> s_PropLightingOrder;
++
++static int ComparePropLightingCost( const int *a, const int *b );
++static CUtlVector<int> *s_pPropLightingCost;
++
++static int ComparePropLightingCost( const int *a, const int *b )
++{
++	int ca = ( *s_pPropLightingCost )[*a];
++	int cb = ( *s_pPropLightingCost )[*b];
++	if ( ca != cb )
++		return ( ca > cb ) ? -1 : 1;
++	return *a - *b;
++}
++
+ void CVradStaticPropMgr::ThreadComputeStaticPropLighting( int iThread, void *pUserData )
+ {
+ 	while (1)
+@@ -1436,6 +1672,8 @@ void CVradStaticPropMgr::ThreadComputeStaticPropLighting( int iThread, void *pUs
+ 		int j = GetThreadWork ();
+ 		if (j == -1)
+ 			break;
++		if ( j < s_PropLightingOrder.Count() )
++			j = s_PropLightingOrder[j];
+ 		CComputeStaticPropLightingResults results;
+ 		g_StaticPropMgr.ComputeLightingForProp( iThread, j );
+ 	}
+@@ -1457,6 +1695,9 @@ void CVradStaticPropMgr::ComputeLighting( int iThread )
+ 
+ 	StartPacifier( "Computing static prop lighting : " );
+ 
++	// Old Source compilers: the directions that tell buried points (see the end of this file)
++	MakeBuriedDirections();
++
+ 	// ensure any traces against us are ignored because we have no inherit lighting contribution
+ 	m_bIgnoreStaticPropTrace = true;
+ 
+@@ -1473,7 +1714,35 @@ void CVradStaticPropMgr::ComputeLighting( int iThread )
+ 	}
+ 	else
+ 	{
++		// Old Source compilers: the props with the most vertices first
++		CUtlVector<int> cost;
++		cost.SetCount( count );
++		s_PropLightingOrder.SetCount( count );
++		for ( int i = 0; i < count; i++ )
++		{
++			s_PropLightingOrder[i] = i;
++			cost[i] = 0;
++			CStaticProp &prop = m_StaticProps[i];
++			if ( prop.m_ModelIdx < 0 || prop.m_ModelIdx >= m_StaticPropDict.Count() )
++				continue;
++			studiohdr_t *pHdr = m_StaticPropDict[prop.m_ModelIdx].m_pStudioHdr;
++			if ( !pHdr )
++				continue;
++			for ( int body = 0; body < pHdr->numbodyparts; body++ )
++			{
++				mstudiobodyparts_t *pBodyPart = pHdr->pBodypart( body );
++				for ( int model = 0; model < pBodyPart->nummodels; model++ )
++				{
++					cost[i] += pBodyPart->pModel( model )->numvertices;
++				}
++			}
++		}
++		s_pPropLightingCost = &cost;
++		s_PropLightingOrder.Sort( ComparePropLightingCost );
++		s_pPropLightingCost = NULL;
++
+ 		RunThreadsOn(count, true, ThreadComputeStaticPropLighting);
++		s_PropLightingOrder.RemoveAll();
+ 	}
+ 
+ 	// restore default
+@@ -1501,6 +1770,13 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+ 	Vector fullCoverage;
+ 	fullCoverage.x = 1.0f;
+ 
++	// Old Source compilers: which props' triangles know their front (see vrad.h)
++	m_PropFrontKnown.SetCount( count );
++	for ( int nProp = 0; nProp < count; ++nProp )
++	{
++		m_PropFrontKnown[nProp] = false;
++	}
++
+ 	for ( int nProp = 0; nProp < count; ++nProp )
+ 	{
+ 		CStaticProp &prop = m_StaticProps[nProp];
+@@ -1519,16 +1795,37 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+ 				ICollisionQuery *queryModel = s_pPhysCollision->CreateQueryModel( dict.m_pModel );
+ 				for ( int nConvex = 0; nConvex < queryModel->ConvexCount(); ++nConvex )
+ 				{
++					// Old Source compilers: a convex piece's triangles face away from its middle
++					Vector center( 0.0f, 0.0f, 0.0f );
++					int nCenterVerts = 0;
++					for ( int nTri = 0; nTri < queryModel->TriangleCount( nConvex ); ++nTri )
++					{
++						Vector verts[3];
++						queryModel->GetTriangleVerts( nConvex, nTri, verts );
++						for ( int nVert = 0; nVert < 3; ++nVert )
++						{
++							center += xform.VMul4x3( verts[nVert] );
++							++nCenterVerts;
++						}
++					}
++					if ( nCenterVerts )
++					{
++						center *= 1.0f / nCenterVerts;
++					}
++
+ 					for ( int nTri = 0; nTri < queryModel->TriangleCount( nConvex ); ++nTri )
+ 					{
+ 						Vector verts[3];
+ 						queryModel->GetTriangleVerts( nConvex, nTri, verts );
+ 						for ( int nVert = 0; nVert < 3; ++nVert )
+ 							verts[nVert] = xform.VMul4x3(verts[nVert]);
+-						g_RtEnv.AddTriangle ( TRACE_ID_STATICPROP | nProp, verts[0], verts[1], verts[2], fullCoverage );
++						Vector front = ( verts[0] + verts[1] + verts[2] ) * ( 1.0f / 3.0f ) - center;
++						g_RtEnv.AddTriangle ( TRACE_ID_STATICPROP | nProp, verts[0], verts[1], verts[2], fullCoverage,
++							RayTraceFrontFlag( verts[0], verts[1], verts[2], front ), 0 );
+ 					}
+ 				}
+ 				s_pPhysCollision->DestroyQueryModel( queryModel );
++				m_PropFrontKnown[nProp] = true;
+ 			}
+ 			else
+ 			{
+@@ -1551,6 +1848,9 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+ 		bool bInitTriangles = dict.m_triangleMaterialIndex.Count() ? false : true;
+ 		int triangleIndex = 0;
+ 
++		// Old Source compilers: the triangles get their front from the vertex normals
++		m_PropFrontKnown[nProp] = true;
++
+ 		// meshes are deeply hierarchial, divided between three stores, follow the white rabbit
+ 		// body parts -> models -> lod meshes -> strip groups -> strips
+ 		// the vertices and indices are pooled, the trick is knowing the offset to determine your indexed base 
+@@ -1667,6 +1967,17 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+ // 		printf( "gl %6.3f %6.3f %6.3f 1 0 0\n", XYZ(position1));
+ // 		printf( "gl %6.3f %6.3f %6.3f 0 1 0\n", XYZ(position2));
+ // 		printf( "gl %6.3f %6.3f %6.3f 0 0 1\n", XYZ(position3));
++
++									// Old Source compilers: the front is where the model's
++									// vertex normals point
++									matrix3x4_t rotation;
++									AngleMatrix( prop.m_Angles, rotation );
++									Vector n1, n2, n3;
++									VectorRotate( *vertData->Normal( vertex1 ), rotation, n1 );
++									VectorRotate( *vertData->Normal( vertex2 ), rotation, n2 );
++									VectorRotate( *vertData->Normal( vertex3 ), rotation, n3 );
++									flags |= RayTraceFrontFlag( position1, position2, position3, n1 + n2 + n3 );
++
+ 									g_RtEnv.AddTriangle( TRACE_ID_STATICPROP | nProp,
+ 														 position1, position2, position3,
+ 														 color, flags, materialIndex);
+@@ -1913,3 +2224,718 @@ const vertexFileHeader_t * mstudiomodel_t::CacheVertexData( void *pModelData )
  	pActiveStudioHdr->pVertexBase = (void*)pVvdHdr;
  	return pVvdHdr;
  }
@@ -2519,6 +3510,462 @@ index f4f04a6..1024e03 100644
 +bool StaticPropBounceRadiance( int nProp, const Vector &pos, const Vector &normal, int iThread, Vector &radiance )
 +{
 +	return g_StaticPropMgr.GetBounceRadiance( nProp, pos, normal, iThread, radiance );
++}
++
++
++//-----------------------------------------------------------------------------
++// Old Source compilers: static prop vertex lighting
++//
++// The game blends the colours of a prop's vertices across its triangles, so one badly lit
++// vertex darkens every triangle around it. Valve's vrad lights each vertex at the vertex
++// alone, and only notices it is buried when it is inside a world brush: a vertex sunk into a
++// displacement or into another prop gets no light, turns black, and the black spreads over
++// the prop. Here:
++// - a point is buried when it is inside a world brush (as in Valve's vrad) or when many of
++//   the directions around it reach the back of something first (a displacement from below,
++//   the inside of another prop): the ray tracer knows each triangle's front (vrad.h);
++// - each vertex is lit at the vertex and in the middle of each triangle around it; its colour
++//   is half the vertex's and half the triangles' (weighted by their size), from the points
++//   that aren't buried. A vertex with none takes the colour of the nearest vertex that has one
++//   (or is lit at the prop's lighting origin, when it has one, as in Valve's vrad);
++// - a prop's own faces right next to a point don't shadow it: with smoothed normals, a vertex
++//   at the edge between lit and unlit faces can "face" a light its neighbouring faces hide,
++//   and turns dark. The prop's own shadow is traced from a little further towards the light
++//   (half the longest edge next to the point, 4 to 32 units), the shadows of everything else
++//   from where Valve's vrad traces them (4 units), and the darker of the two is kept. Shadows
++//   one part of a prop casts on another part further away stay;
++// - the vertex itself gets the full 162 directions of bounced light (Valve's vrad uses 40 for
++//   props); the points in the triangles 40 each.
++// With -fast each vertex is lit at the vertex only (still with the buried test and the own
++// shadow bias). -oldproplighting lights props as Valve's vrad does.
++//-----------------------------------------------------------------------------
++bool g_bOldPropLighting = false;
++
++#define BURIED_RAYS			32
++#define BURIED_BACK_RAYS	12		// this many reaching the back of something first: buried
++
++static Vector s_BuriedDirections[BURIED_RAYS];
++
++static void MakeBuriedDirections()
++{
++	// evenly spread over the whole sphere (a Fibonacci spiral)
++	const float golden = M_PI * ( 3.0f - sqrtf( 5.0f ) );
++	for ( int i = 0; i < BURIED_RAYS; ++i )
++	{
++		float z = 1.0f - ( i + 0.5f ) * 2.0f / BURIED_RAYS;
++		float r = sqrtf( MAX( 0.0f, 1.0f - z * z ) );
++		float phi = i * golden;
++		s_BuriedDirections[i].Init( r * cosf( phi ), r * sinf( phi ), z );
++	}
++}
++
++bool CVradStaticPropMgr::IsPointBuried( const Vector &pos, int prop_index )
++{
++	Vector position = pos;
++	if ( PositionInSolid( position ) )
++		return true;
++
++	FourRays rays;
++	rays.origin.DuplicateVector( pos );
++	fltx4 tmax = ReplicateX4( MAX_TRACE_LENGTH );
++	int back = 0;
++	for ( int i = 0; i < BURIED_RAYS; i += 4 )
++	{
++		rays.direction.LoadAndSwizzle( s_BuriedDirections[i], s_BuriedDirections[i + 1], s_BuriedDirections[i + 2], s_BuriedDirections[i + 3] );
++		RayTracingResult result;
++		g_RtEnv.Trace4Rays( rays, Four_Zeros, tmax, &result, TRACE_ID_STATICPROP | prop_index, AlphaTestCallback() );
++		for ( int k = 0; k < 4; ++k )
++		{
++			if ( result.HitIds[k] == -1 )
++				continue;
++			const TriIntersectData_t &tri = g_RtEnv.OptimizedTriangleList[result.HitIds[k]].m_Data.m_IntersectData;
++			int id = tri.m_nTriangleID;
++			if ( id & TRACE_ID_SKY )
++				continue;		// open sky
++			if ( tri.m_nFlags & ( FCACHETRI_OLDSOURCE_TWOSIDED | FCACHETRI_TRANSPARENT ) )
++				continue;		// see-through: no front or back
++			if ( id & TRACE_ID_STATICPROP )
++			{
++				int nProp = id & ~( TRACE_ID_SKY | TRACE_ID_OPAQUE | TRACE_ID_STATICPROP );
++				if ( nProp < 0 || nProp >= m_PropFrontKnown.Count() || !m_PropFrontKnown[nProp] )
++					continue;	// a box: its front isn't known
++			}
++			Vector normal = result.surface_normal.Vec( k );
++			if ( tri.m_nFlags & FCACHETRI_NEGATIVE_NORMAL )
++				normal = -normal;
++			if ( DotProduct( normal, s_BuriedDirections[i + k] ) > 0.0f )
++				++back;
++		}
++	}
++	return back >= BURIED_BACK_RAYS;
++}
++
++// Valve's ComputeDirectLightingAtPoint, with the prop's own shadow traced from selfBias units
++// towards each light (see above)
++static void ComputeDirectLightingSelfBias( Vector &position, Vector &normal, Vector &outColor, int iThread,
++	int prop_index, float selfBias, int nLFlags )
++{
++	SSE_sampleLightOutput_t	sampleOutput;
++	outColor.Init();
++
++	float bias = MAX( 4.0f, selfBias );
++	int cluster = ClusterFromPoint( position );
++	for ( directlight_t *dl = activelights; dl != NULL; dl = dl->next )
++	{
++		if ( dl->light.style )
++			continue;		// skip lights with style
++		if ( !PVSCheck( dl->pvs, cluster ) )
++			continue;
++
++		// Valve's push: towards the light, or out along the normal for the sky's ambient light
++		Vector dir;
++		if ( dl->light.type == emit_skyambient )
++		{
++			dir = normal;
++		}
++		else if ( dl->light.type == emit_skylight )
++		{
++			dir = -dl->light.normal;
++		}
++		else
++		{
++			dir = dl->light.origin - position;
++			VectorNormalize( dir );
++		}
++
++		FourVectors pos4, normal4;
++		normal4.DuplicateVector( normal );
++
++		// everything but the prop itself, from where Valve's vrad traces
++		pos4.DuplicateVector( position + dir * 4.0f );
++		GatherSampleLightSSE( sampleOutput, dl, -1, pos4, &normal4, 1, iThread, nLFlags | GATHERLFLAGS_FORCE_FAST,
++			prop_index, 0.0f );
++		float amount = sampleOutput.m_flFalloff.m128_f32[0] * sampleOutput.m_flDot[0].m128_f32[0];
++
++		// the prop itself too, from further out
++		if ( amount > 0.0f )
++		{
++			pos4.DuplicateVector( position + dir * bias );
++			GatherSampleLightSSE( sampleOutput, dl, -1, pos4, &normal4, 1, iThread, nLFlags | GATHERLFLAGS_FORCE_FAST,
++				-1, 0.0f );
++			float withSelf = sampleOutput.m_flFalloff.m128_f32[0] * sampleOutput.m_flDot[0].m128_f32[0];
++			if ( withSelf < amount )
++				amount = withSelf;
++		}
++
++		VectorMA( outColor, amount, dl->light.intensity, outColor );
++	}
++}
++
++// the light at one point of a prop; false: the point is buried
++bool CVradStaticPropMgr::LightPropSample( CStaticProp &prop, int prop_index, int iThread, const Vector &pos,
++	const Vector &normal, float selfBias, int nIndirectSamples, bool bCheckBuried, Vector &color )
++{
++	if ( bCheckBuried && IsPointBuried( pos, prop_index ) )
++		return false;
++
++	Vector position = pos;
++	Vector n = normal;
++	bool bIgnoreNormals = ( prop.m_Flags & STATIC_PROP_IGNORE_NORMALS ) != 0;
++	int nFlags = bIgnoreNormals ? GATHERLFLAGS_IGNORE_NORMALS : 0;
++
++	Vector direct( 0.0f, 0.0f, 0.0f );
++	if ( g_bDisablePropSelfShadowing || ( prop.m_Flags & STATIC_PROP_NO_SELF_SHADOWING ) )
++	{
++		ComputeDirectLightingAtPoint( position, n, direct, iThread, prop_index, nFlags );
++	}
++	else
++	{
++		ComputeDirectLightingSelfBias( position, n, direct, iThread, prop_index, selfBias, nFlags );
++	}
++
++	Vector indirect( 0.0f, 0.0f, 0.0f );
++	if ( numbounce >= 1 )
++	{
++		ComputeIndirectLightingAtPointSamples( position, n, indirect, iThread, nIndirectSamples, bIgnoreNormals );
++
++		// less bounced light where the point is closed in (-ao); not for props that ignore
++		// their normals (foliage)
++		if ( g_bAmbientOcclusion && !bIgnoreNormals )
++		{
++			indirect *= ComputeAmbientOcclusion( position, n, TRACE_ID_STATICPROP | prop_index );
++		}
++	}
++
++	color = direct + indirect;
++	return true;
++}
++
++static inline float PropSampleBias( float longestEdge )
++{
++	return clamp( 0.5f * longestEdge, 4.0f, 32.0f );
++}
++
++void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int prop_index, CComputeStaticPropLightingResults *pResults )
++{
++	if ( g_bOldPropLighting || g_bShowStaticPropNormals )
++	{
++		ComputeLightingValve( prop, iThread, prop_index, pResults );
++		return;
++	}
++
++	StaticPropDict_t &dict = m_StaticPropDict[prop.m_ModelIdx];
++	studiohdr_t	*pStudioHdr = dict.m_pStudioHdr;
++	OptimizedModel::FileHeader_t *pVtxHdr = (OptimizedModel::FileHeader_t *)dict.m_VtxBuf.Base();
++	if ( !pStudioHdr || !pVtxHdr )
++	{
++		// must have model and its verts for lighting computation
++		// game will fallback to fullbright
++		return;
++	}
++
++	if ( prop.m_Flags & STATIC_PROP_NO_PER_VERTEX_LIGHTING )
++		return;
++
++	VMPI_SetCurrentStage( "ComputeLighting" );
++
++	matrix3x4_t matrix, rotation;
++	AngleMatrix( prop.m_Angles, prop.m_Origin, matrix );
++	AngleMatrix( prop.m_Angles, rotation );
++
++	const bool bTriangles = !do_fast;
++	const int nVertexIndirect = do_fast ? NUMVERTEXNORMALS / 4 : NUMVERTEXNORMALS;
++	const int nTriangleIndirect = NUMVERTEXNORMALS / 4;
++
++	for ( int bodyID = 0; bodyID < pStudioHdr->numbodyparts; ++bodyID )
++	{
++		OptimizedModel::BodyPartHeader_t *pVtxBodyPart = pVtxHdr->pBodyPart( bodyID );
++		mstudiobodyparts_t *pBodyPart = pStudioHdr->pBodypart( bodyID );
++
++		for ( int modelID = 0; modelID < pBodyPart->nummodels; ++modelID )
++		{
++			OptimizedModel::ModelHeader_t *pVtxModel = pVtxBodyPart->pModel( modelID );
++			mstudiomodel_t *pStudioModel = pBodyPart->pModel( modelID );
++
++			CUtlVector<colorVertex_t> *pColorVertsArray = new CUtlVector<colorVertex_t>;
++			pResults->m_ColorVertsArrays.AddToTail( pColorVertsArray );
++			CUtlVector<colorVertex_t> &colorVerts = *pColorVertsArray;
++
++			// the model's vertices in the world
++			CUtlVector<Vector> positions, normals;
++			CUtlVector<int> meshFirst;
++			for ( int meshID = 0; meshID < pStudioModel->nummeshes; ++meshID )
++			{
++				mstudiomesh_t *pStudioMesh = pStudioModel->pMesh( meshID );
++				const mstudio_meshvertexdata_t *vertData = pStudioMesh->GetVertexData( (void *)pStudioHdr );
++				meshFirst.AddToTail( positions.Count() );
++				for ( int vertexID = 0; vertexID < pStudioMesh->numvertices; ++vertexID )
++				{
++					Vector position, normal;
++					VectorTransform( *vertData->Position( vertexID ), matrix, position );
++					VectorTransform( *vertData->Normal( vertexID ), rotation, normal );
++					positions.AddToTail( position );
++					normals.AddToTail( normal );
++				}
++			}
++			int numVertexes = positions.Count();
++			colorVerts.EnsureCount( MAX( pStudioModel->numvertices, numVertexes ) );
++			memset( colorVerts.Base(), 0, colorVerts.Count() * sizeof(colorVertex_t) );
++			if ( !numVertexes )
++				continue;
++
++			// its triangles (level of detail 0), as vertex numbers of the model
++			CUtlVector<int> tris;
++			if ( bTriangles && pVtxModel->numLODs > 0 )
++			{
++				OptimizedModel::ModelLODHeader_t *pVtxLOD = pVtxModel->pLOD( 0 );
++				int nMeshes = MIN( pStudioModel->nummeshes, pVtxLOD->numMeshes );
++				for ( int meshID = 0; meshID < nMeshes; ++meshID )
++				{
++					OptimizedModel::MeshHeader_t *pVtxMesh = pVtxLOD->pMesh( meshID );
++					int nMeshVerts = pStudioModel->pMesh( meshID )->numvertices;
++					for ( int nGroup = 0; nGroup < pVtxMesh->numStripGroups; ++nGroup )
++					{
++						OptimizedModel::StripGroupHeader_t *pStripGroup = pVtxMesh->pStripGroup( nGroup );
++						for ( int nStrip = 0; nStrip < pStripGroup->numStrips; ++nStrip )
++						{
++							OptimizedModel::StripHeader_t *pStrip = pStripGroup->pStrip( nStrip );
++							if ( !( pStrip->flags & OptimizedModel::STRIP_IS_TRILIST ) )
++								continue;
++							for ( int i = 0; i + 2 < pStrip->numIndices; i += 3 )
++							{
++								int idx = pStrip->indexOffset + i;
++								int v[3];
++								bool bOk = true;
++								for ( int k = 0; k < 3; ++k )
++								{
++									int mv = pStripGroup->pVertex( *pStripGroup->pIndex( idx + k ) )->origMeshVertID;
++									if ( mv < 0 || mv >= nMeshVerts )
++										bOk = false;
++									v[k] = meshFirst[meshID] + mv;
++								}
++								if ( bOk )
++								{
++									tris.AddToTail( v[0] );
++									tris.AddToTail( v[1] );
++									tris.AddToTail( v[2] );
++								}
++							}
++						}
++					}
++				}
++			}
++			int numTris = tris.Count() / 3;
++
++			// the longest edge next to each vertex
++			CUtlVector<float> vertexEdge;
++			vertexEdge.SetCount( numVertexes );
++			for ( int v = 0; v < numVertexes; ++v )
++			{
++				vertexEdge[v] = 0.0f;
++			}
++			for ( int t = 0; t < numTris; ++t )
++			{
++				for ( int k = 0; k < 3; ++k )
++				{
++					int a = tris[t * 3 + k];
++					int b = tris[t * 3 + ( k + 1 ) % 3];
++					float len = ( positions[a] - positions[b] ).Length();
++					vertexEdge[a] = MAX( vertexEdge[a], len );
++					vertexEdge[b] = MAX( vertexEdge[b], len );
++				}
++			}
++
++			// the vertices' own points
++			CUtlVector<Vector> vertexColor;
++			CUtlVector<bool> vertexValid;
++			vertexColor.SetCount( numVertexes );
++			vertexValid.SetCount( numVertexes );
++			for ( int v = 0; v < numVertexes; ++v )
++			{
++				vertexColor[v].Init();
++				vertexValid[v] = LightPropSample( prop, prop_index, iThread, positions[v], normals[v],
++					PropSampleBias( vertexEdge[v] ), nVertexIndirect, true, vertexColor[v] );
++			}
++
++			// the middle of each triangle, added to its three vertices by its size
++			CUtlVector<Vector> triangleColor;
++			CUtlVector<float> triangleWeight;
++			triangleColor.SetCount( numVertexes );
++			triangleWeight.SetCount( numVertexes );
++			for ( int v = 0; v < numVertexes; ++v )
++			{
++				triangleColor[v].Init();
++				triangleWeight[v] = 0.0f;
++			}
++			for ( int t = 0; t < numTris; ++t )
++			{
++				int a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
++				Vector cross = CrossProduct( positions[b] - positions[a], positions[c] - positions[a] );
++				float area = 0.5f * cross.Length();
++				if ( area < 0.01f )
++					continue;		// no size
++				Vector center = ( positions[a] + positions[b] + positions[c] ) * ( 1.0f / 3.0f );
++				Vector normal = normals[a] + normals[b] + normals[c];
++				if ( VectorNormalize( normal ) < 0.001f )
++					normal = normals[a];
++				float longest = MAX( ( positions[a] - positions[b] ).Length(), MAX( ( positions[b] - positions[c] ).Length(), ( positions[c] - positions[a] ).Length() ) );
++				Vector color;
++				if ( !LightPropSample( prop, prop_index, iThread, center, normal, PropSampleBias( longest ),
++						nTriangleIndirect, true, color ) )
++					continue;		// buried
++				for ( int k = 0; k < 3; ++k )
++				{
++					int v = tris[t * 3 + k];
++					triangleColor[v] += color * area;
++					triangleWeight[v] += area;
++				}
++			}
++
++			// the colours
++			int numValid = 0;
++			for ( int v = 0; v < numVertexes; ++v )
++			{
++				colorVertex_t &cv = colorVerts[v];
++				cv.m_Position = positions[v];
++				bool bTri = triangleWeight[v] > 0.0f;
++				if ( vertexValid[v] && bTri )
++				{
++					cv.m_Color = vertexColor[v] * 0.5f + triangleColor[v] * ( 0.5f / triangleWeight[v] );
++				}
++				else if ( vertexValid[v] )
++				{
++					cv.m_Color = vertexColor[v];
++				}
++				else if ( bTri )
++				{
++					cv.m_Color = triangleColor[v] * ( 1.0f / triangleWeight[v] );
++				}
++				else
++				{
++					continue;
++				}
++				cv.m_bValid = true;
++				++numValid;
++			}
++
++			// nothing of the model is in the open (all of it inside something closed, or under
++			// the ground): only world brushes count as buried, as in Valve's vrad
++			if ( !numValid )
++			{
++				for ( int v = 0; v < numVertexes; ++v )
++				{
++					colorVertex_t &cv = colorVerts[v];
++					if ( LightPropSample( prop, prop_index, iThread, positions[v], normals[v],
++							PropSampleBias( vertexEdge[v] ), nVertexIndirect, false, cv.m_Color ) )
++					{
++						Vector position = positions[v];
++						if ( !PositionInSolid( position ) )
++						{
++							cv.m_bValid = true;
++							++numValid;
++						}
++						else
++						{
++							cv.m_Color.Init();
++						}
++					}
++				}
++			}
++
++			// vertices without a colour: the prop's lighting origin, or the nearest vertex with one
++			CUtlVector<int> validVerts;
++			for ( int v = 0; v < numVertexes; ++v )
++			{
++				if ( colorVerts[v].m_bValid )
++					validVerts.AddToTail( v );
++			}
++			for ( int v = 0; v < numVertexes; ++v )
++			{
++				colorVertex_t &cv = colorVerts[v];
++				if ( cv.m_bValid )
++					continue;
++				if ( prop.m_bLightingOriginValid )
++				{
++					LightPropSample( prop, prop_index, iThread, prop.m_LightingOrigin, normals[v], 4.0f,
++						nVertexIndirect, false, cv.m_Color );
++					continue;
++				}
++				int best = -1;
++				float bestDist = FLT_MAX;
++				for ( int n = 0; n < validVerts.Count(); ++n )
++				{
++					int w = validVerts[n];
++					float dist = ( positions[w] - positions[v] ).LengthSqr();
++					if ( dist < bestDist )
++					{
++						bestDist = dist;
++						best = w;
++					}
++				}
++				if ( best >= 0 )
++				{
++					cv.m_Color = colorVerts[best].m_Color;
++				}
++				// else: nothing to take it from, it stays black (as in Valve's vrad)
++			}
++		}
++	}
 +}
 diff --git a/src/utils/vvis/flow.cpp b/src/utils/vvis/flow.cpp
 index 716fc1a..c88bfbc 100644
