@@ -2588,6 +2588,11 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
 		{
 			g_bDisablePropSelfShadowing = true;
 		}
+		else if ( !Q_stricmp( argv[i], "-oldproplighting" ) )
+		{
+			// Old Source compilers: static prop vertex lighting as Valve's vrad does it
+			g_bOldPropLighting = true;
+		}
 		else if ( !Q_stricmp( argv[i], "-textureshadows" ) )
 		{
 			g_bTextureShadows = true;
@@ -3055,6 +3060,9 @@ void PrintUsage( int argc, char **argv )
 		"  -textureshadows : Allows texture alpha channels to block light - rays intersecting alpha surfaces will sample the texture\n"
 		"  -noskyboxrecurse : Turn off recursion into 3d skybox (skybox shadows on world)\n"
 		"  -nossprops      : Globally disable self-shadowing on static props\n"
+		"  -oldproplighting: Static prop vertex lighting as Valve's vrad does it (each vertex\n"
+		"                    lit at the vertex alone, black where it is sunk into displacements\n"
+		"                    or other props).\n"
 		"\n"
 #if 1 // Disabled for the initial SDK release with VMPI so we can get feedback from selected users.
 		);

@@ -319,6 +319,29 @@ extern int g_nPropBounceSamples;
 void PrepareStaticPropBounce();
 bool StaticPropBounceRadiance( int nProp, const Vector &pos, const Vector &normal, int iThread, Vector &radiance );
 
+// Old Source compilers: static prop vertex lighting (vradstaticprops.cpp). Each vertex is lit
+// from several points (the vertex and the middle of each triangle around it), points buried in
+// displacements or other props are left out, and a prop's own faces right next to a point
+// don't shadow it. -oldproplighting lights props as Valve's vrad does.
+extern bool g_bOldPropLighting;
+
+// Old Source compilers: ray tracer triangle sides. A triangle's normal comes from its vertex
+// order; raytrace.h's FCACHETRI_NEGATIVE_NORMAL (which the tracer itself doesn't use) marks a
+// triangle whose normal points to its back, and FCACHETRI_OLDSOURCE_TWOSIDED one that has no
+// front or back (see-through brushes). Used to tell when a point is buried inside something.
+#define FCACHETRI_OLDSOURCE_TWOSIDED	0x04
+
+// the flag a triangle needs so that its normal points to the side "front" points to
+inline unsigned short RayTraceFrontFlag( const Vector &v0, const Vector &v1, const Vector &v2, const Vector &front )
+{
+	Vector n = CrossProduct( v1 - v0, v2 - v0 );
+	return ( DotProduct( n, front ) < 0.0f ) ? FCACHETRI_NEGATIVE_NORMAL : 0;
+}
+
+// ComputeIndirectLightingAtPoint with a number of directions of its own
+void ComputeIndirectLightingAtPointSamples( Vector &position, Vector &normal, Vector &outColor,
+	int iThread, int nSamples, bool bIgnoreNormals );
+
 extern CUtlVector<char const *> g_NonShadowCastingMaterialStrings;
 extern void ForceTextureShadowsOnModel( const char *pModelName );
 extern bool IsModelTextureShadowsForced( const char *pModelName );
