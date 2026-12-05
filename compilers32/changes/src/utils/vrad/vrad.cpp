@@ -2373,6 +2373,31 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
 		{
 			g_bStaticPropPolys = true;
 		}
+		else if ( !Q_stricmp( argv[i], "-ao" ) )
+		{
+			// Old Source compilers: ambient occlusion
+			g_bAmbientOcclusion = true;
+		}
+		else if ( !Q_stricmp( argv[i], "-aoscale" ) || !Q_stricmp( argv[i], "-aoradius" ) || !Q_stricmp( argv[i], "-aosamples" ) )
+		{
+			// Old Source compilers: ambient occlusion settings (each one also turns it on)
+			const char *pOption = argv[i];
+			if ( ++i < argc && *argv[i] )
+			{
+				if ( !Q_stricmp( pOption, "-aoscale" ) )
+					g_flAOScale = atof( argv[i] );
+				else if ( !Q_stricmp( pOption, "-aoradius" ) )
+					g_flAORadius = atof( argv[i] );
+				else
+					g_nAOSamples = atoi( argv[i] );
+				g_bAmbientOcclusion = true;
+			}
+			else
+			{
+				Warning( "Error: expected a number after '%s'\n", pOption );
+				return 1;
+			}
+		}
 		else if ( !Q_stricmp( argv[i], "-nossprops" ) )
 		{
 			g_bDisablePropSelfShadowing = true;
@@ -2826,6 +2851,14 @@ void PrintUsage( int argc, char **argv )
 		"                          light across a wider area.\n"
         "  -StaticPropLighting   : generate backed static prop vertex lighting\n"
         "  -StaticPropPolys   : Perform shadow tests of static props at polygon precision\n"
+		"  -ao             : Ambient occlusion: bounced light gets darker where other surfaces\n"
+		"                    are close (corners, under and next to props), in the lightmaps and\n"
+		"                    in static prop lighting. Best with -StaticPropPolys (props as\n"
+		"                    their shape, not their collision model).\n"
+		"  -aoscale #      : Ambient occlusion strength, 0 to 1 (default 1).\n"
+		"  -aoradius #     : How far around a point other surfaces darken it, in units\n"
+		"                    (default 64).\n"
+		"  -aosamples #    : Rays per point (default 32; more is smoother and slower).\n"
         "  -OnlyStaticProps   : Only perform direct static prop lighting (vrad debug option)\n"
 		"  -StaticPropNormals : when lighting static props, just show their normal vector\n"
 		"  -textureshadows : Allows texture alpha channels to block light - rays intersecting alpha surfaces will sample the texture\n"
@@ -2883,6 +2916,9 @@ int RunVRAD( int argc, char **argv )
 		DeleteCmdLine( argc, argv );
 		CmdLib_Exit( 1 );
 	}
+
+	// Old Source compilers: ambient occlusion (-ao)
+	InitAmbientOcclusion();
 
 	VRAD_LoadBSP( argv[i] );
 

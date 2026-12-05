@@ -27,7 +27,7 @@
 #include <stdlib.h>
 
 // shown in the compilers' banner
-#define OLDSOURCE_BUILD_DATE "Dec 4 2026"
+#define OLDSOURCE_BUILD_DATE "Dec 5 2026"
 
 //-----------------------------------------------------------------------------
 // Light colours: ColorRGBExp32 (r, g, b, signed exponent), value = c * 2^exp / 255

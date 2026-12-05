@@ -1253,10 +1253,21 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
 						else
 						{
 							if (numbounce >= 1)
+							{
 								ComputeIndirectLightingAtPoint( 
 									samplePosition, sampleNormal, 
 									indirectColor, iThread, true,
 									( prop.m_Flags & STATIC_PROP_IGNORE_NORMALS) != 0 );
+
+								// Old Source compilers: less bounced light where the vertex is
+								// closed in (-ao). The prop itself doesn't count: its smoothed
+								// normals would let rays into its own faces at every edge. Props
+								// that ignore their normals (foliage) are left as they are.
+								if ( g_bAmbientOcclusion && !( prop.m_Flags & STATIC_PROP_IGNORE_NORMALS ) )
+								{
+									indirectColor *= ComputeAmbientOcclusion( samplePosition, sampleNormal, TRACE_ID_STATICPROP | prop_index );
+								}
+							}
 						}
 						
 						colorVerts[numVertexes].m_bValid = true;
