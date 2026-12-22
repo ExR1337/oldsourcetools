@@ -1,15 +1,16 @@
-# Can the compilers run on the build machine, with the runtime files of Valve's free dedicated server?
+# Runs the real compilers, the version before and this one, on a generated map and compares the
+# results and the times (with the runtime files of Valve's free dedicated server).
 name: real run (test branch)
 on:
   push:
     branches: [vvis-faster]
-    paths: [".github/workflows/real-run.yml"]
+    paths: [".github/workflows/real-run.yml", "compilers32/realtest/**"]
 permissions:
   contents: read
 jobs:
   run:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Get Valve's dedicated server (runtime files)
@@ -18,18 +19,53 @@ jobs:
           New-Item -ItemType Directory C:\steamcmd | Out-Null
           Invoke-WebRequest https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip -OutFile C:\steamcmd\s.zip
           Expand-Archive C:\steamcmd\s.zip C:\steamcmd
-          C:\steamcmd\steamcmd.exe +quit | Select-Object -Last 3
-          foreach ($i in 1..4) { if (!(Test-Path C:\sdkbase\bin\tier0.dll)) { C:\steamcmd\steamcmd.exe +force_install_dir C:\sdkbase +login anonymous +app_update 244310 validate +quit | Select-Object -Last 6 } }
-          Get-ChildItem C:\sdkbase | Format-Table Name
-          Get-ChildItem C:\sdkbase\bin -Recurse -Filter *.dll | Format-Table FullName, Length
-          Get-CimInstance Win32_Processor | Format-List Name, NumberOfCores, NumberOfLogicalProcessors
-      - name: Start the compilers with them
+          C:\steamcmd\steamcmd.exe +quit | Out-Null
+          foreach ($i in 1..4) { if (!(Test-Path C:\sdkbase\bin\tier0.dll)) { C:\steamcmd\steamcmd.exe +force_install_dir C:\sdkbase +login anonymous +app_update 244310 validate +quit | Select-Object -Last 1 } }
+          if (!(Test-Path C:\sdkbase\bin\tier0.dll)) { throw "no runtime files" }
+      - name: Old and new, each program on the same input
         shell: pwsh
         run: |
-          git fetch -q origin compilers32-build
-          New-Item -ItemType Directory C:\t\bin | Out-Null
-          foreach ($f in 'vbsp.exe', 'vvis.exe', 'vvis_dll.dll', 'vrad.exe', 'vrad_dll.dll') { cmd /c "git show origin/compilers32-build:$f > C:\t\bin\$f" }
-          Copy-Item C:\sdkbase\bin\*.dll C:\t\bin
-          Get-ChildItem C:\t\bin | Format-Table Name, Length
-          foreach ($e in 'vbsp', 'vvis', 'vrad') { Write-Host "--- $e"; & C:\t\bin\$e.exe 2>&1 | Select-Object -First 6; Write-Host "exit $LASTEXITCODE" }
+          $cpu = Get-CimInstance Win32_Processor; Write-Host $cpu.Name, "$($cpu.NumberOfLogicalProcessors) threads"
+          git fetch -q origin compilers32-build compilers32-previous
+          foreach ($v in @(@('old', 'compilers32-previous'), @('new', 'compilers32-build'))) {
+            $bin = "C:\t\$($v[0])\bin"; New-Item -ItemType Directory -Force $bin | Out-Null
+            Copy-Item C:\sdkbase\bin\*.dll $bin
+            Copy-Item -Recurse C:\sdkbase\platform "C:\t\$($v[0])\platform" -ErrorAction SilentlyContinue
+            foreach ($f in 'vbsp.exe', 'vvis.exe', 'vvis_dll.dll', 'vrad.exe', 'vrad_dll.dll') { cmd /c "git show origin/$($v[1]):$f > $bin\$f" }
+            git log -1 --format="$($v[0]): %s" "origin/$($v[1])"
+          }
+          Copy-Item -Recurse compilers32\realtest\game C:\t\game
+          $py = 'compilers32\realtest\genmap.py'
+          function Run($what, $ver, $log, [string[]]$a) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath "C:\t\$ver\bin\$what.exe" -ArgumentList $a -NoNewWindow -PassThru -RedirectStandardOutput "C:\t\$log.txt" -RedirectStandardError "C:\t\$log.err"
+            $h = $p.Handle; $p.WaitForExit(); $sw.Stop()
+            Write-Host ("TIME {0,-28} {1,8:N2} s   CPU {2,8:N2} s   exit {3}" -f $log, $sw.Elapsed.TotalSeconds, $p.TotalProcessorTime.TotalSeconds, $p.ExitCode)
+          }
+          $final = '-ldr -final -StaticPropLighting -StaticPropPolys -textureshadows -ao -propbounce -LargeDispSampleRadius'.Split(' ')
+          foreach ($m in @(@('m4', 4), @('b10', 10))) {
+            $n = $m[0]; python $py "C:\t\$n.vmf" $m[1]
+            foreach ($r in 1..2) { foreach ($v in 'old', 'new') {
+              Copy-Item "C:\t\$n.vmf" "C:\t\map.vmf" -Force; Remove-Item C:\t\map.bsp, C:\t\map.prt -ErrorAction SilentlyContinue
+              Run 'vbsp' $v "$n-vbsp-$v-$r" @('-game', 'C:\t\game', 'C:\t\map')
+              Copy-Item C:\t\map.bsp "C:\t\$n-vbsp-$v-$r.bsp" -ErrorAction SilentlyContinue; Copy-Item C:\t\map.prt "C:\t\$n-$v.prt" -ErrorAction SilentlyContinue
+            } }
+            if (!(Test-Path "C:\t\$n-vbsp-old-1.bsp")) { Get-Content "C:\t\$n-vbsp-old-1.txt" -Tail 25; Get-Content "C:\t\$n-vbsp-old-1.err" -Tail 10; exit 1 }
+            Write-Host "vbsp $n old/new:"; python compilers32\realtest\cmpbsp.py "C:\t\$n-vbsp-old-1.bsp" "C:\t\$n-vbsp-new-1.bsp"
+            if ($n -eq 'b10') { continue }
+            foreach ($v in 'old', 'new') {
+              Copy-Item "C:\t\$n-vbsp-old-1.bsp" C:\t\map.bsp -Force; Copy-Item "C:\t\$n-old.prt" C:\t\map.prt -Force
+              Run 'vvis' $v "$n-vvis-$v" @('-game', 'C:\t\game', 'C:\t\map')
+              Copy-Item C:\t\map.bsp "C:\t\$n-vvis-$v.bsp" -Force
+            }
+            Write-Host "vvis $n old/new:"; python compilers32\realtest\cmpbsp.py "C:\t\$n-vvis-old.bsp" "C:\t\$n-vvis-new.bsp"
+            foreach ($t in 1, 2, 4) { foreach ($v in 'old', 'new') {
+              Copy-Item "C:\t\$n-vvis-old.bsp" C:\t\map.bsp -Force
+              Run 'vrad' $v "$n-vrad-$v-$t" ($final + @('-threads', "$t", '-game', 'C:\t\game', 'C:\t\map'))
+              Copy-Item C:\t\map.bsp "C:\t\$n-vrad-$v-$t.bsp" -Force
+            } }
+            foreach ($c in @(@('old-1', 'old-4'), @('new-1', 'new-4'), @('new-1', 'new-2'), @('old-1', 'new-1'))) { Write-Host "vrad $($c[0]) / $($c[1]):"; python compilers32\realtest\cmpbsp.py "C:\t\$n-vrad-$($c[0]).bsp" "C:\t\$n-vrad-$($c[1]).bsp" }
+            Get-Content "C:\t\$n-vrad-new-4.txt" | Select-String -Pattern 'Error|Warning|elapsed|lights' | Select-Object -First 20
+          }
           exit 0
+# 1797969192
