@@ -22,6 +22,7 @@
 #include "utlsymbol.h"
 #include "tier1/strtools.h"
 #include "KeyValues.h"
+#include "hullpoints.h"
 
 static void SetCurrentModel( studiohdr_t *pStudioHdr );
 static void FreeCurrentModelVertexes();
@@ -202,8 +203,14 @@ static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh )
 		ppVerts[i] = vertData->Position(i);
 	}
 
+	// Old Source compilers: only the points the hull is made of (see hullpoints.h)
+	int nVerts = CHullPoints::Reduce( ppVerts, pMesh->numvertices );
+
 	// Generate a convex hull from the verts
-	return s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices );
+	double t0 = Plat_FloatTime(); //TESTTIMER
+	CPhysConvex *pHull = s_pPhysCollision->ConvexFromVerts( ppVerts, nVerts ); //TESTTIMER
+	Msg( "TIMER hull %d -> %d points %.3f s\n", pMesh->numvertices, nVerts, Plat_FloatTime() - t0 ); return pHull; //TESTTIMER
+	return s_pPhysCollision->ConvexFromVerts( ppVerts, nVerts );
 }
 
 
@@ -441,8 +448,10 @@ static void ComputeStaticPropLeaves( CPhysCollide* pCollide, Vector const& origi
 
 	// Find all leaves that intersect with the bounds
 	int tempNodeList[1024];
+	double t0 = Plat_FloatTime(); static double total; static int n; //TESTTIMER
 	ComputeConvexHullLeaves_R( 0, 0, tempNodeList, mins, maxs,
 		origin, angles, pCollide, leafList );
+	total += Plat_FloatTime() - t0; if ( ( ++n & 15 ) == 0 ) Msg( "TIMER leaves of %d props %.3f s\n", n, total ); //TESTTIMER
 }
 
 

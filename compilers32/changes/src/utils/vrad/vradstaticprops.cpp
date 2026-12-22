@@ -34,6 +34,7 @@
 static void MakeBuriedDirections();
 #include "vtf/vtf.h"
 #include "tier1/utldict.h"
+#include "hullpoints.h"
 #include "tier1/utlsymbol.h"
 
 #include "messbuf.h"
@@ -270,8 +271,11 @@ static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh, studiohdr_t *pStudi
 		ppVerts[i] = vertData->Position(i);
 	}
 
+	// Old Source compilers: only the points the hull is made of (see hullpoints.h)
+	int nVerts = CHullPoints::Reduce( ppVerts, pMesh->numvertices );
+
 	// Generate a convex hull from the verts
-	return s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices );
+	return s_pPhysCollision->ConvexFromVerts( ppVerts, nVerts );
 }
 
 
@@ -936,7 +940,9 @@ void CVradStaticPropMgr::CreateCollisionModel( char const* pModelName )
 		m_StaticPropDict[i].m_loadedModel.solidCount = 0;
 
 		// CPhysCollide* pPhys = CreatePhysCollide( pHdr, pVtxHdr );
-		m_StaticPropDict[i].m_pModel = ComputeConvexHull( pHdr );
+		// Old Source compilers: not with -StaticPropPolys, nothing uses it then
+		if ( !g_bStaticPropPolys )
+			m_StaticPropDict[i].m_pModel = ComputeConvexHull( pHdr );
 	}
 
 	// clone it
