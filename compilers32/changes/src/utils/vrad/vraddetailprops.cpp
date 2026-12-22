@@ -18,7 +18,7 @@
 #include "studio.h"
 #include "pacifier.h"
 #include "vraddetailprops.h"
-#include "mathlib/halton.h"
+#include "sampledirs.h"
 #include "messbuf.h"
 #include "byteswap.h"
 
@@ -679,7 +679,7 @@ void ComputeIndirectLightingAtPointSamples( Vector &position, Vector &normal, Ve
 	outColor.Init();
 
 	float totalDot = 0;
-	DirectionalSampler_t sampler;
+	SampleDirections_t sampler;
 	for (int j = 0; j < nSamples; j++)
 	{
 		Vector samplingNormal = sampler.NextValue();
