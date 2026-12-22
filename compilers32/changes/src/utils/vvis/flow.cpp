@@ -933,7 +933,11 @@ static bool HasAVX2 ()
 #endif
 	return (lo & 6) == 6 && (r[1] & (1 << 5)) != 0;
 }
+#ifdef VISBENCH
+static const bool s_hasAVX2 = !getenv ("VISBENCH_NOAVX2") && HasAVX2 ();	// (to compare the other path too)
+#else
 static const bool s_hasAVX2 = HasAVX2 ();
+#endif
 
 // How far a point's distance from a plane, worked out in floats, can be off: each product and sum
 // is rounded by at most 2^-24 of itself, and together they are at most the length of the point (at
