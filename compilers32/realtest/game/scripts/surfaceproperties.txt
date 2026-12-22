@@ -1,0 +1,11 @@
+"default"
+{
+	"density" "2000"
+	"elasticity" "0.25"
+	"friction" "0.8"
+	"dampening" "0.0"
+}
+"concrete"
+{
+	"base" "default"
+}

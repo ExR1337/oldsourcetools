@@ -1,0 +1,14 @@
+"GameInfo"
+{
+	game	"realtest"
+	type	singleplayer_only
+	FileSystem
+	{
+		SteamAppId	243730
+		SearchPaths
+		{
+			game+mod	|gameinfo_path|.
+			platform	|all_source_engine_paths|platform
+		}
+	}
+}
