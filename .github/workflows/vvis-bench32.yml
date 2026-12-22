@@ -111,6 +111,18 @@ jobs:
           Remove-Item Env:VISBENCH_SELFTEST
           if ($bad) { exit 1 }
 
+      - name: With AVX2 (vvis -avx2) it takes another path, with the same result
+        shell: pwsh
+        working-directory: compilers32/vvisbench
+        run: |
+          $env:VISBENCH_AVX2 = '1'; $bad = 0
+          foreach ($n in 'ctf_3fort', 'ctp_duoload', 'gm_construct_csm') {
+            $r = & .\visbench.exe "prt\$n.prt" 1 both; $r | Select-String -Pattern 'portals,|PortalFlow|RESULT'
+            if (!($r -match 'RESULT: IDENTICAL')) { $bad++; Write-Host "::error::$n differs" }
+          }
+          Remove-Item Env:VISBENCH_AVX2
+          if ($bad) { exit 1 }
+
       - name: Time with four threads
         shell: pwsh
         working-directory: compilers32/vvisbench

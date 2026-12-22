@@ -693,6 +693,29 @@ index 5c679e4..14b099c 100644
  
  #pragma warning(push)
  #pragma warning(disable: 4483)
+diff --git a/src/raytrace/raytrace.cpp b/src/raytrace/raytrace.cpp
+index 7b951df..6f011bf 100644
+--- a/src/raytrace/raytrace.cpp
++++ b/src/raytrace/raytrace.cpp
+@@ -233,7 +233,9 @@ void CacheOptimizedTriangle::ChangeIntoIntersectionFormat(void)
+ 
+ }
+ 
+-int n_intersection_calculations=0;
++// Old Source compilers: Valve counted every triangle test here in a global number that nothing
++// reads. All threads wrote it all the time, and each write took it away from the other
++// processors: the more threads, the longer they waited for each other.
+ 
+ int CacheOptimizedTriangle::ClassifyAgainstAxisSplit(int split_plane, float split_value)
+ {
+@@ -476,7 +478,6 @@ void RayTracingEnvironment::Trace4Rays(const FourRays &rays, fltx4 TMin, fltx4 T
+ 				TriIntersectData_t const *tri = &( OptimizedTriangleList[tnum].m_Data.m_IntersectData );
+ 				if ( ( mailboxids[mbox_slot] != tnum ) && ( tri->m_nTriangleID != skip_id ) )
+ 				{
+-					n_intersection_calculations++;
+ 					mailboxids[mbox_slot] = tnum;
+ 					// compute plane intersection
+ 
 diff --git a/src/utils/common/bsplib.cpp b/src/utils/common/bsplib.cpp
 index c3ad433..01e12c7 100644
 --- a/src/utils/common/bsplib.cpp
@@ -878,9 +901,509 @@ index c3ad433..01e12c7 100644
  			strcpy (key, ep->key);
  			StripTrailing (key);
  			strcpy (value, ep->value);
+diff --git a/src/utils/common/hullpoints.h b/src/utils/common/hullpoints.h
+new file mode 100644
+index 0000000..5261de9
+--- /dev/null
++++ b/src/utils/common/hullpoints.h
+@@ -0,0 +1,494 @@
++//========= Old Source compilers =============================================//
++//
++// Purpose: which points of a mesh its convex hull is made of.
++//
++// vbsp gives the physics library every vertex of every static prop model's mesh to make a
++// convex hull of (which leaves a prop touches is worked out with it), and vrad does the same
++// for models without a collision model. The library is very slow at that: 0.4 seconds for a hull
++// of 200 points, 20 seconds for one of 670. So the hull is made here (points inside of it don't
++// matter), and the library, where it is needed, gets it in pieces of a few points: a convex
++// shape is the sum of the convex pieces between parts of its surface and a point in its middle.
++//
++//=============================================================================//
++
++#ifndef HULLPOINTS_H
++#define HULLPOINTS_H
++#ifdef _WIN32
++#pragma once
++#endif
++
++#include "mathlib/vector.h"
++#include "tier1/utlvector.h"
++
++class CHullPoints
++{
++public:
++	// Leaves only the points the convex hull needs in the list (their order stays) and returns
++	// how many there are. When a hull can't be made (a flat mesh), only double points go.
++	static int Reduce( Vector **ppVerts, int nVerts )
++	{
++		nVerts = RemoveDoubles( ppVerts, nVerts );
++		if ( nVerts <= 16 )
++			return nVerts;
++		CHullPoints hull( ppVerts, nVerts );
++		if ( !hull.Build() )
++			return nVerts;
++		int nOut = 0;
++		for ( int i = 0; i < nVerts; i++ )
++		{
++			if ( hull.m_Used[i] )
++				ppVerts[nOut++] = ppVerts[i];
++		}
++		return nOut;
++	}
++
++	// The triangles of the convex hull, three points each, counter-clockwise seen from outside.
++	// false: it can't be made (a flat mesh).
++	static bool Triangles( Vector **ppVerts, int nVerts, CUtlVector<Vector> &tris )
++	{
++		nVerts = RemoveDoubles( ppVerts, nVerts );
++		CHullPoints hull( ppVerts, nVerts );
++		if ( nVerts < 4 || !hull.Build() )
++			return false;
++		for ( int f = 0; f < hull.m_Faces.Count(); f++ )
++		{
++			for ( int i = 0; i < 3 && !hull.m_Faces[f].gone; i++ )
++				tris.AddToTail( *ppVerts[hull.m_Faces[f].v[i]] );
++		}
++		return true;
++	}
++
++	// The convex hull in convex pieces that together are exactly it: points has the points of one
++	// piece after the other, counts how many each has. A hull of at most nMaxPoints is one piece.
++	static void Pieces( Vector **ppVerts, int nVerts, int nMaxPoints, CUtlVector<Vector> &points, CUtlVector<int> &counts )
++	{
++		nVerts = RemoveDoubles( ppVerts, nVerts );
++		CHullPoints hull( ppVerts, nVerts );
++		bool bMade = nVerts > nMaxPoints && hull.Build();
++		int nUsed = 0;
++		Vector middle( 0, 0, 0 );
++		for ( int i = 0; i < nVerts; i++ )
++		{
++			if ( !bMade || hull.m_Used[i] )
++			{
++				nUsed++;
++				middle += *ppVerts[i];
++			}
++		}
++		middle *= 1.0f / max( nUsed, 1 );
++		if ( !bMade || nUsed <= nMaxPoints )
++		{
++			for ( int i = 0; i < nVerts; i++ )
++			{
++				if ( !bMade || hull.m_Used[i] )
++					points.AddToTail( *ppVerts[i] );
++			}
++			counts.AddToTail( nUsed );
++			return;
++		}
++		// parts of the surface that hang together, each with the point in the middle
++		CUtlVector<int> have;		// the piece a point was last added to
++		have.SetCount( nVerts );
++		for ( int i = 0; i < nVerts; i++ )
++			have[i] = -1;
++		for ( int f = 0; f < hull.m_Faces.Count(); f++ )
++			hull.m_Faces[f].mark = hull.m_Faces[f].gone ? 1 : 0;	// 1: done
++		CUtlVector<int> todo;
++		for ( int f = 0; f < hull.m_Faces.Count(); f++ )
++		{
++			if ( hull.m_Faces[f].mark )
++				continue;
++			int nPiece = counts.Count(), nPoints = 1;
++			points.AddToTail( middle );
++			todo.RemoveAll();
++			todo.AddToTail( f );
++			for ( int t = 0; t < todo.Count(); t++ )
++			{
++				face_t &face = hull.m_Faces[todo[t]];
++				if ( face.mark )
++					continue;
++				int nNew = 0;
++				for ( int i = 0; i < 3; i++ )
++					nNew += have[face.v[i]] != nPiece;
++				if ( nPoints + nNew > nMaxPoints )
++					continue;		// (it starts or joins a later piece)
++				face.mark = 1;
++				for ( int i = 0; i < 3; i++ )
++				{
++					if ( have[face.v[i]] != nPiece )
++					{
++						have[face.v[i]] = nPiece;
++						points.AddToTail( *ppVerts[face.v[i]] );
++						nPoints++;
++					}
++					todo.AddToTail( face.next[i] );
++				}
++			}
++			counts.AddToTail( nPoints );
++		}
++	}
++
++private:
++	struct point_t { double x, y, z; };
++	struct face_t
++	{
++		int		v[3];		// counter-clockwise seen from outside
++		int		next[3];	// the face on the other side of the edge v[i], v[i+1]
++		double	nx, ny, nz, d;
++		bool	gone;
++		int		mark;
++	};
++
++	// how far outside of the hull a point may stay (units); the check at the end allows twice that
++	static double Tolerance() { return 0.001; }
++
++	CHullPoints( Vector **ppVerts, int nVerts ) : m_nMark( 0 )
++	{
++		m_Points.SetSize( nVerts );
++		m_Used.SetSize( nVerts );
++		for ( int i = 0; i < nVerts; i++ )
++		{
++			m_Points[i].x = ppVerts[i]->x;
++			m_Points[i].y = ppVerts[i]->y;
++			m_Points[i].z = ppVerts[i]->z;
++			m_Used[i] = false;
++		}
++	}
++
++	static int ComparePoints( const void *a, const void *b )
++	{
++		const Vector *p = *(const Vector * const *)a, *q = *(const Vector * const *)b;
++		for ( int i = 0; i < 3; i++ )
++		{
++			if ( (*p)[i] != (*q)[i] )
++				return (*p)[i] < (*q)[i] ? -1 : 1;
++		}
++		return p < q ? -1 : p > q ? 1 : 0;	// (the first of the same ones in the mesh first)
++	}
++
++	static int CompareAddresses( const void *a, const void *b )
++	{
++		const Vector *p = *(const Vector * const *)a, *q = *(const Vector * const *)b;
++		return p < q ? -1 : p > q ? 1 : 0;
++	}
++
++	static int RemoveDoubles( Vector **ppVerts, int nVerts )
++	{
++		if ( nVerts < 2 )
++			return nVerts;
++		qsort( ppVerts, nVerts, sizeof( Vector * ), ComparePoints );
++		int nOut = 1;
++		for ( int i = 1; i < nVerts; i++ )
++		{
++			const Vector &p = *ppVerts[i], &q = *ppVerts[nOut - 1];
++			if ( p.x != q.x || p.y != q.y || p.z != q.z )
++				ppVerts[nOut++] = ppVerts[i];
++		}
++		qsort( ppVerts, nOut, sizeof( Vector * ), CompareAddresses );	// (the mesh's order again)
++		return nOut;
++	}
++
++	double Distance( const face_t &f, int p ) const
++	{
++		const point_t &q = m_Points[p];
++		return f.nx * q.x + f.ny * q.y + f.nz * q.z - f.d;
++	}
++
++	bool SetPlane( face_t &f ) const
++	{
++		const point_t &a = m_Points[f.v[0]], &b = m_Points[f.v[1]], &c = m_Points[f.v[2]];
++		double ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
++		double vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
++		double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
++		double len = sqrt( nx * nx + ny * ny + nz * nz );
++		if ( len < 1e-9 )
++			return false;
++		f.nx = nx / len;
++		f.ny = ny / len;
++		f.nz = nz / len;
++		f.d = f.nx * a.x + f.ny * a.y + f.nz * a.z;
++		return true;
++	}
++
++	int AddFace( int a, int b, int c )
++	{
++		face_t f;
++		f.v[0] = a;
++		f.v[1] = b;
++		f.v[2] = c;
++		f.next[0] = f.next[1] = f.next[2] = -1;
++		f.gone = false;
++		f.mark = 0;
++		if ( !SetPlane( f ) )
++			return -1;
++		return m_Faces.AddToTail( f );
++	}
++
++	// four points that aren't in one plane, as far apart as can be found easily
++	bool Start()
++	{
++		int n = m_Points.Count();
++		int a = 0, b = 0;
++		double best = 0;
++		for ( int axis = 0; axis < 3; axis++ )
++		{
++			int lo = 0, hi = 0;
++			for ( int i = 1; i < n; i++ )
++			{
++				if ( ( &m_Points[i].x )[axis] < ( &m_Points[lo].x )[axis] ) lo = i;
++				if ( ( &m_Points[i].x )[axis] > ( &m_Points[hi].x )[axis] ) hi = i;
++			}
++			double size = ( &m_Points[hi].x )[axis] - ( &m_Points[lo].x )[axis];
++			if ( size > best )
++			{
++				best = size;
++				a = lo;
++				b = hi;
++			}
++		}
++		if ( best < 0.1 )
++			return false;
++		const point_t &p = m_Points[a], &q = m_Points[b];
++		double ux = q.x - p.x, uy = q.y - p.y, uz = q.z - p.z;
++		int c = -1;
++		best = 0.01;	// (twice the area, squared)
++		for ( int i = 0; i < n; i++ )
++		{
++			double vx = m_Points[i].x - p.x, vy = m_Points[i].y - p.y, vz = m_Points[i].z - p.z;
++			double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
++			double area = nx * nx + ny * ny + nz * nz;
++			if ( area > best )
++			{
++				best = area;
++				c = i;
++			}
++		}
++		if ( c < 0 )
++			return false;
++		face_t f;
++		f.v[0] = a;
++		f.v[1] = b;
++		f.v[2] = c;
++		if ( !SetPlane( f ) )
++			return false;
++		int d = -1;
++		best = 0.05;
++		double side = 0;
++		for ( int i = 0; i < n; i++ )
++		{
++			double dist = Distance( f, i );
++			if ( fabs( dist ) > best )
++			{
++				best = fabs( dist );
++				side = dist;
++				d = i;
++			}
++		}
++		if ( d < 0 )
++			return false;	// flat
++		if ( side > 0 )
++		{
++			int t = b;
++			b = c;
++			c = t;
++		}
++		// d is behind a, b, c now
++		int f0 = AddFace( a, b, c ), f1 = AddFace( a, d, b ), f2 = AddFace( b, d, c ), f3 = AddFace( c, d, a );
++		if ( f0 < 0 || f1 < 0 || f2 < 0 || f3 < 0 )
++			return false;
++		SetNext( f0, f1, f2, f3 );
++		SetNext( f1, f3, f2, f0 );
++		SetNext( f2, f1, f3, f0 );
++		SetNext( f3, f2, f1, f0 );
++		m_Used[a] = m_Used[b] = m_Used[c] = m_Used[d] = true;
++		return true;
++	}
++
++	void SetNext( int f, int a, int b, int c )
++	{
++		m_Faces[f].next[0] = a;
++		m_Faces[f].next[1] = b;
++		m_Faces[f].next[2] = c;
++	}
++
++	// the hull grows to a point that is outside of face f
++	bool AddPoint( int p, int f )
++	{
++		// the faces that see it, connected to f
++		m_nMark++;
++		m_Seen.RemoveAll();
++		m_Seen.AddToTail( f );
++		m_Faces[f].mark = m_nMark;
++		m_Edges.RemoveAll();
++		for ( int i = 0; i < m_Seen.Count(); i++ )
++		{
++			for ( int e = 0; e < 3; e++ )
++			{
++				int g = m_Faces[m_Seen[i]].next[e];
++				if ( m_Faces[g].mark == m_nMark )
++					continue;
++				if ( Distance( m_Faces[g], p ) > 1e-9 )
++				{
++					m_Faces[g].mark = m_nMark;
++					m_Seen.AddToTail( g );
++				}
++			}
++		}
++		// the edges around them, each with the face on its other side
++		for ( int i = 0; i < m_Seen.Count(); i++ )
++		{
++			const face_t &s = m_Faces[m_Seen[i]];
++			for ( int e = 0; e < 3; e++ )
++			{
++				if ( m_Faces[s.next[e]].mark != m_nMark )
++				{
++					edge_t edge;
++					edge.a = s.v[e];
++					edge.b = s.v[( e + 1 ) % 3];
++					edge.other = s.next[e];
++					edge.face = -1;
++					m_Edges.AddToTail( edge );
++				}
++			}
++		}
++		if ( m_Edges.Count() < 3 )
++			return false;
++		for ( int i = 0; i < m_Seen.Count(); i++ )
++			m_Faces[m_Seen[i]].gone = true;
++		// a face from each of them to the point
++		for ( int i = 0; i < m_Edges.Count(); i++ )
++		{
++			edge_t &edge = m_Edges[i];
++			edge.face = AddFace( edge.a, edge.b, p );
++			if ( edge.face < 0 )
++				return false;
++			m_Faces[edge.face].next[0] = edge.other;
++			face_t &o = m_Faces[edge.other];
++			int e = 0;
++			while ( e < 3 && !( o.v[e] == edge.b && o.v[( e + 1 ) % 3] == edge.a ) )
++				e++;
++			if ( e == 3 )
++				return false;
++			o.next[e] = edge.face;
++		}
++		for ( int i = 0; i < m_Edges.Count(); i++ )
++		{
++			int nAfter = -1, nBefore = -1;
++			for ( int k = 0; k < m_Edges.Count(); k++ )
++			{
++				if ( m_Edges[k].a == m_Edges[i].b )
++				{
++					if ( nAfter >= 0 )
++						return false;	// not one simple loop
++					nAfter = m_Edges[k].face;
++				}
++				if ( m_Edges[k].b == m_Edges[i].a )
++				{
++					if ( nBefore >= 0 )
++						return false;
++					nBefore = m_Edges[k].face;
++				}
++			}
++			if ( nAfter < 0 || nBefore < 0 )
++				return false;
++			m_Faces[m_Edges[i].face].next[1] = nAfter;
++			m_Faces[m_Edges[i].face].next[2] = nBefore;
++		}
++		m_Used[p] = true;
++		return true;
++	}
++
++	bool Build()
++	{
++		if ( !Start() )
++			return false;
++		// the point furthest outside of each face, until none is outside any more; a point that
++		// is inside of all faces is never looked at again
++		CUtlVector<int> left;
++		for ( int i = 0; i < m_Points.Count(); i++ )
++		{
++			if ( !m_Used[i] )
++				left.AddToTail( i );
++		}
++		int nDone = 0;		// the faces before this one have nothing outside
++		while ( nDone < m_Faces.Count() )
++		{
++			if ( m_Faces[nDone].gone )
++			{
++				nDone++;
++				continue;
++			}
++			int nBest = -1;
++			double best = Tolerance();
++			for ( int i = 0; i < left.Count(); i++ )
++			{
++				double d = Distance( m_Faces[nDone], left[i] );
++				if ( d > best )
++				{
++					best = d;
++					nBest = left[i];
++				}
++			}
++			if ( nBest < 0 )
++			{
++				nDone++;
++				continue;
++			}
++			if ( !AddPoint( nBest, nDone ) )
++				return false;
++			if ( m_Faces.Count() > 200000 )
++				return false;
++			// now and then: leave out what is inside for good
++			if ( ( m_nMark & ( m_nMark - 1 ) ) == 0 || m_nMark % 256 == 0 )
++				DropInside( left );
++		}
++		// the check: no point is outside of any face, the ones the hull is made of included
++		for ( int f = 0; f < m_Faces.Count(); f++ )
++		{
++			if ( m_Faces[f].gone )
++				continue;
++			for ( int i = 0; i < m_Points.Count(); i++ )
++			{
++				if ( Distance( m_Faces[f], i ) > 2 * Tolerance() )
++					return false;
++			}
++		}
++		// points only faces that are gone used are inside
++		for ( int i = 0; i < m_Used.Count(); i++ )
++			m_Used[i] = false;
++		for ( int f = 0; f < m_Faces.Count(); f++ )
++		{
++			if ( !m_Faces[f].gone )
++				m_Used[m_Faces[f].v[0]] = m_Used[m_Faces[f].v[1]] = m_Used[m_Faces[f].v[2]] = true;
++		}
++		return true;
++	}
++
++	void DropInside( CUtlVector<int> &left ) const
++	{
++		int nOut = 0;
++		for ( int i = 0; i < left.Count(); i++ )
++		{
++			bool inside = true;
++			for ( int f = 0; f < m_Faces.Count() && inside; f++ )
++			{
++				if ( !m_Faces[f].gone && Distance( m_Faces[f], left[i] ) > 0 )
++					inside = false;
++			}
++			if ( !inside )
++				left[nOut++] = left[i];
++		}
++		left.SetCountNonDestructively( nOut );
++	}
++
++	struct edge_t { int a, b, other, face; };
++
++	CUtlVector<point_t>	m_Points;
++	CUtlVector<bool>	m_Used;
++	CUtlVector<face_t>	m_Faces;
++	CUtlVector<int>		m_Seen;
++	CUtlVector<edge_t>	m_Edges;
++	int					m_nMark;
++};
++
++#endif // HULLPOINTS_H
 diff --git a/src/utils/common/oldsourceformat.h b/src/utils/common/oldsourceformat.h
 new file mode 100644
-index 0000000..1d2c0cf
+index 0000000..e7e64c1
 --- /dev/null
 +++ b/src/utils/common/oldsourceformat.h
 @@ -0,0 +1,446 @@
@@ -913,7 +1436,7 @@ index 0000000..1d2c0cf
 +#include <stdlib.h>
 +
 +// shown in the compilers' banner
-+#define OLDSOURCE_BUILD_DATE "Dec 5 2026"
++#define OLDSOURCE_BUILD_DATE "Dec 22 2026"
 +
 +//-----------------------------------------------------------------------------
 +// Light colours: ColorRGBExp32 (r, g, b, signed exponent), value = c * 2^exp / 255
@@ -1375,10 +1898,83 @@ index aeff12f..17c11af 100644
  
  	// spit out the default one.
 diff --git a/src/utils/vbsp/staticprop.cpp b/src/utils/vbsp/staticprop.cpp
-index b7b9b6c..1a2451e 100644
+index b7b9b6c..90ee144 100644
 --- a/src/utils/vbsp/staticprop.cpp
 +++ b/src/utils/vbsp/staticprop.cpp
-@@ -536,12 +536,38 @@ static void SetLumpData( )
+@@ -22,6 +22,10 @@
+ #include "utlsymbol.h"
+ #include "tier1/strtools.h"
+ #include "KeyValues.h"
++#include "hullpoints.h"
++
++// Old Source compilers: how many points a piece of a prop's hull has at most
++#define HULL_PIECE_POINTS	40
+ 
+ static void SetCurrentModel( studiohdr_t *pStudioHdr );
+ static void FreeCurrentModelVertexes();
+@@ -191,7 +195,8 @@ bool LoadStudioModel( char const* pModelName, char const* pEntityType, CUtlBuffe
+ //-----------------------------------------------------------------------------
+ // Computes a convex hull from a studio mesh
+ //-----------------------------------------------------------------------------
+-static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh )
++// Old Source compilers: in pieces, which the physics library makes much faster (see hullpoints.h)
++static void ComputeConvexHull( mstudiomesh_t* pMesh, CUtlVector<CPhysConvex*> &convexHulls )
+ {
+ 	// Generate a list of all verts in the mesh
+ 	Vector** ppVerts = (Vector**)stackalloc(pMesh->numvertices * sizeof(Vector*) );
+@@ -202,8 +207,40 @@ static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh )
+ 		ppVerts[i] = vertData->Position(i);
+ 	}
+ 
+-	// Generate a convex hull from the verts
+-	return s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices );
++	CUtlVector<Vector> points;
++	CUtlVector<int> counts;
++	CHullPoints::Pieces( ppVerts, pMesh->numvertices, HULL_PIECE_POINTS, points, counts );
++
++	// Generate the convex pieces from their verts
++	int nStart = convexHulls.Count();
++	for ( int i = 0, first = 0; i < counts.Count(); first += counts[i++] )
++	{
++		Vector *pPiece[HULL_PIECE_POINTS];
++		CUtlVector<Vector*> all;
++		Vector **ppPiece = pPiece;
++		if ( counts[i] > HULL_PIECE_POINTS )	// (a flat mesh, not in pieces)
++		{
++			all.SetCount( counts[i] );
++			ppPiece = all.Base();
++		}
++		for ( int j = 0; j < counts[i]; ++j )
++			ppPiece[j] = &points[first + j];
++		CPhysConvex *pConvex = s_pPhysCollision->ConvexFromVerts( ppPiece, counts[i] );
++		if ( !pConvex && counts.Count() > 1 )
++		{
++			// the library can't make a piece: the whole hull at once then, as before
++			while ( convexHulls.Count() > nStart )
++			{
++				s_pPhysCollision->ConvexFree( convexHulls.Tail() );
++				convexHulls.Remove( convexHulls.Count() - 1 );
++			}
++			for ( int j = 0; j < pMesh->numvertices; ++j )
++				ppVerts[j] = vertData->Position( j );
++			convexHulls.AddToTail( s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices ) );
++			break;
++		}
++		convexHulls.AddToTail( pConvex );
++	}
+ }
+ 
+ 
+@@ -226,7 +263,7 @@ CPhysCollide* ComputeConvexHull( studiohdr_t* pStudioHdr )
+ 				// NOTE: This won't work unless the model has been compiled
+ 				// with $staticprop
+ 				mstudiomesh_t *pStudioMesh = pStudioModel->pMesh( mesh );
+-				convexHulls.AddToTail( ComputeConvexHull( pStudioMesh ) );
++				ComputeConvexHull( pStudioMesh, convexHulls );
+ 			}
+ 		}
+ 	}
+@@ -536,12 +573,38 @@ static void SetLumpData( )
  	if (handle != g_GameLumps.InvalidGameLump())
  		g_GameLumps.DestroyGameLump(handle);
  
@@ -1419,7 +2015,7 @@ index b7b9b6c..1a2451e 100644
  
  	// Serialize the data
  	CUtlBuffer buf( g_GameLumps.GetGameLump(handle), size );
-@@ -551,9 +577,9 @@ static void SetLumpData( )
+@@ -551,9 +614,9 @@ static void SetLumpData( )
  	buf.PutInt( s_StaticPropLeafLump.Size() );
  	if (leafsize)
  		buf.Put( s_StaticPropLeafLump.Base(), leafsize );
@@ -1453,10 +2049,131 @@ index 97a4df4..e45f8d6 100644
  	for (i=1 ; i<argc ; i++)
  	{
 diff --git a/src/utils/vrad/lightmap.cpp b/src/utils/vrad/lightmap.cpp
-index bfa4bd0..4799260 100644
+index bfa4bd0..26333aa 100644
 --- a/src/utils/vrad/lightmap.cpp
 +++ b/src/utils/vrad/lightmap.cpp
-@@ -3575,3 +3575,230 @@ void ConvertRGBExp32ToRGBA8888( const ColorRGBExp32 *pSrc, unsigned char *pDst )
+@@ -14,7 +14,7 @@
+ #include "vmpi.h"
+ #include "mathlib/anorms.h"
+ #include "map_utils.h"
+-#include "mathlib/halton.h"
++#include "sampledirs.h"
+ #include "imagepacker.h"
+ #include "tier1/utlrbtree.h"
+ #include "tier1/utlbuffer.h"
+@@ -23,6 +23,31 @@
+ #include "bitmap/imageformat.h"
+ #include "coordsize.h"
+ 
++// Old Source compilers: the directions of the sky and bounce samples, worked out once at the
++// start (see sampledirs.h)
++Vector g_KeptDirections[NUM_KEPT_DIRECTIONS];
++
++static struct KeepDirections_t
++{
++	KeepDirections_t()
++	{
++		DirectionalSampler_t sampler;
++		for ( int i = 0; i < NUM_KEPT_DIRECTIONS; i++ )
++			g_KeptDirections[i] = sampler.NextValue();
++	}
++} s_KeepDirections;
++
++Vector SampleDirections_t::Later()
++{
++	if ( !m_pSampler )
++	{
++		m_pSampler = new DirectionalSampler_t;
++		for ( int i = 0; i < NUM_KEPT_DIRECTIONS; i++ )
++			m_pSampler->NextValue();
++	}
++	return m_pSampler->NextValue();
++}
++
+ enum
+ {
+ 	AMBIENT_ONLY = 0x1,
+@@ -1701,7 +1726,7 @@ void GatherSampleSkyLightSSE( SSE_sampleLightOutput_t &out, directlight_t *dl, i
+ 	fltx4 totalFractionVisible = Four_Zeros;
+ 	fltx4 fractionVisible = Four_Zeros;
+ 
+-	DirectionalSampler_t sampler;
++	SampleDirections_t sampler;
+ 
+ 	for ( int d = 0; d < nsamples; d++ )
+ 	{
+@@ -1762,7 +1787,7 @@ void GatherSampleAmbientSkySSE( SSE_sampleLightOutput_t &out, directlight_t *dl,
+ 		possibleHitCount[i] = Four_Zeros;
+ 	}
+ 
+-	DirectionalSampler_t sampler;
++	SampleDirections_t sampler;
+ 	int nsky_samples = NUMVERTEXNORMALS;
+ 	if (do_fast || force_fast )
+ 		nsky_samples /= 4;
+@@ -2641,7 +2666,9 @@ static void ResampleLightAt4Points( SSE_SampleInfo_t& info, int lightStyleIndex,
+ bool PointsInWinding ( FourVectors const & point, winding_t *w, int &invalidBits )
+ {
+ 	FourVectors edge, toPt, cross, testCross, p0, p1;
+-	fltx4 invalidMask;
++	// Old Source compilers: Valve's vrad never set this, so points inside of the winding were
++	// left out by chance, by what happened to be in memory
++	fltx4 invalidMask = Four_Zeros;
+ 
+ 	//
+ 	// get the first normal to test
+@@ -2801,6 +2828,10 @@ static void ComputeLightmapGradients( SSE_SampleInfo_t& info, bool const* pHasPr
+ 	int h = info.m_LightmapHeight;
+ 	facelight_t* fl = info.m_pFaceLight;
+ 
++// Old Source compilers: a luxel without a sample has no intensity (-1, see
++// BuildSupersampleFaceLights); Valve's vrad compared with what happened to be in memory
++#define LUXEL_GRADIENT( k ) if ( pIntensity[k] >= 0.0f ) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[k] ) )
++
+ 	for (int i=0 ; i<fl->numsamples ; i++)
+ 	{
+ 		// Don't supersample the same sample twice
+@@ -2817,20 +2848,21 @@ static void ComputeLightmapGradients( SSE_SampleInfo_t& info, bool const* pHasPr
+ 
+ 			if (sample.t > 0)
+ 			{
+-				if (sample.s > 0)   gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-1-w] ) );
+-				gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-w] ) );
+-				if (sample.s < w-1) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+1-w] ) );
++				if (sample.s > 0)   { LUXEL_GRADIENT( j-1-w ); }
++				{ LUXEL_GRADIENT( j-w ); }
++				if (sample.s < w-1) { LUXEL_GRADIENT( j+1-w ); }
+ 			}
+ 			if (sample.t < h-1)
+ 			{
+-				if (sample.s > 0)   gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-1+w] ) );
+-				gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+w] ) );
+-				if (sample.s < w-1) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+1+w] ) );
++				if (sample.s > 0)   { LUXEL_GRADIENT( j-1+w ); }
++				{ LUXEL_GRADIENT( j+w ); }
++				if (sample.s < w-1) { LUXEL_GRADIENT( j+1+w ); }
+ 			}
+-			if (sample.s > 0)   gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-1] ) );
+-			if (sample.s < w-1) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+1] ) );
++			if (sample.s > 0)   { LUXEL_GRADIENT( j-1 ); }
++			if (sample.s < w-1) { LUXEL_GRADIENT( j+1 ); }
+ 		}
+ 	}
++#undef LUXEL_GRADIENT
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -2880,6 +2912,9 @@ static void BuildSupersampleFaceLights( lightinfo_t& l, SSE_SampleInfo_t& info,
+ 	float* pGradient = (float*)stackalloc( info.m_pFaceLight->numsamples * sizeof(float) );
+ 	float* pSampleIntensity = (float*)stackalloc( info.m_NormalCount * info.m_LightmapSize * sizeof(float) );
+ 
++	for (int i=0 ; i<info.m_NormalCount * info.m_LightmapSize ; i++)
++		pSampleIntensity[i] = -1.0f;	// (no sample there)
++
+ 	// Compute the maximum intensity of all lighting associated with this lightstyle
+ 	// for all bumped lighting
+ 	LightingValue_t **ppLightSamples = info.m_pFaceLight->light[lightstyleIndex];
+@@ -3575,3 +3610,230 @@ void ConvertRGBExp32ToRGBA8888( const ColorRGBExp32 *pSrc, unsigned char *pDst )
  	pDst[3] = 255;
  }
  
@@ -2061,6 +2778,59 @@ index 5dc99b5..d15c0ac 100644
 +	disps.PurgeAndDeleteElements();
 +	brushes.PurgeAndDeleteElements();
 +}
+diff --git a/src/utils/vrad/sampledirs.h b/src/utils/vrad/sampledirs.h
+new file mode 100644
+index 0000000..9387013
+--- /dev/null
++++ b/src/utils/vrad/sampledirs.h
+@@ -0,0 +1,47 @@
++//========= Old Source compilers =============================================//
++//
++// Purpose: the directions of DirectionalSampler_t (halton.h), worked out once.
++//
++// Valve's vrad starts a new sampler for every sample it lights with the sky (up to 2592
++// directions with -final) and for every vertex and leaf that gathers bounced light, and works
++// out the same directions again each time: two Halton numbers, an arc cosine, three sines and
++// cosines. They are always the same, so they are kept in a table: the same numbers, only read.
++//
++//=============================================================================//
++
++#ifndef SAMPLEDIRS_H
++#define SAMPLEDIRS_H
++#ifdef _WIN32
++#pragma once
++#endif
++
++#include "mathlib/halton.h"
++
++#define NUM_KEPT_DIRECTIONS		8192
++
++extern Vector g_KeptDirections[NUM_KEPT_DIRECTIONS];
++
++class SampleDirections_t
++{
++public:
++	SampleDirections_t() : m_nNext( 0 ), m_pSampler( NULL ) {}
++	~SampleDirections_t() { delete m_pSampler; }
++
++	Vector NextValue()
++	{
++		if ( m_nNext < NUM_KEPT_DIRECTIONS )
++			return g_KeptDirections[m_nNext++];
++		return Later();
++	}
++
++private:
++	Vector Later();		// after the table's end
++
++	int						m_nNext;
++	DirectionalSampler_t	*m_pSampler;
++
++	SampleDirections_t( const SampleDirections_t & );
++	void operator=( const SampleDirections_t & );
++};
++
++#endif // SAMPLEDIRS_H
 diff --git a/src/utils/vrad/trace.cpp b/src/utils/vrad/trace.cpp
 index e0926e2..74da81d 100644
 --- a/src/utils/vrad/trace.cpp
@@ -2707,10 +3477,19 @@ index 2edd1ca..ffb49fb 100644
  }
 \ No newline at end of file
 diff --git a/src/utils/vrad/vraddetailprops.cpp b/src/utils/vrad/vraddetailprops.cpp
-index 9323259..56b5c1d 100644
+index 9323259..87dc449 100644
 --- a/src/utils/vrad/vraddetailprops.cpp
 +++ b/src/utils/vrad/vraddetailprops.cpp
-@@ -659,18 +659,25 @@ static void ComputeAmbientLightingAtPoint( int iThread, const Vector &origin, Ve
+@@ -18,7 +18,7 @@
+ #include "studio.h"
+ #include "pacifier.h"
+ #include "vraddetailprops.h"
+-#include "mathlib/halton.h"
++#include "sampledirs.h"
+ #include "messbuf.h"
+ #include "byteswap.h"
+ 
+@@ -659,20 +659,27 @@ static void ComputeAmbientLightingAtPoint( int iThread, const Vector &origin, Ve
  void ComputeIndirectLightingAtPoint( Vector &position, Vector &normal, Vector &outColor,
  									 int iThread, bool force_fast, bool bIgnoreNormals )
  {
@@ -2740,13 +3519,16 @@ index 9323259..56b5c1d 100644
 +	outColor.Init();
 +
  	float totalDot = 0;
- 	DirectionalSampler_t sampler;
+-	DirectionalSampler_t sampler;
++	SampleDirections_t sampler;
  	for (int j = 0; j < nSamples; j++)
+ 	{
+ 		Vector samplingNormal = sampler.NextValue();
 diff --git a/src/utils/vrad/vradstaticprops.cpp b/src/utils/vrad/vradstaticprops.cpp
-index f4f04a6..45acaf5 100644
+index f4f04a6..3ddff15 100644
 --- a/src/utils/vrad/vradstaticprops.cpp
 +++ b/src/utils/vrad/vradstaticprops.cpp
-@@ -29,6 +29,9 @@
+@@ -29,8 +29,12 @@
  #include "materialsystem/hardwareverts.h"
  #include "byteswap.h"
  #include "mpivrad.h"
@@ -2755,8 +3537,11 @@ index f4f04a6..45acaf5 100644
 +static void MakeBuriedDirections();
  #include "vtf/vtf.h"
  #include "tier1/utldict.h"
++#include "hullpoints.h"
  #include "tier1/utlsymbol.h"
-@@ -95,6 +98,10 @@ public:
+ 
+ #include "messbuf.h"
+@@ -95,6 +99,10 @@ public:
  	// iterate all the instanced static props and compute their vertex lighting
  	void ComputeLighting( int iThread );
  
@@ -2767,7 +3552,7 @@ index f4f04a6..45acaf5 100644
  private:
  	// VMPI stuff.
  	static void VMPI_ProcessStaticProp_Static( int iThread, uint64 iStaticProp, MessageBuffer *pBuf );
-@@ -108,7 +115,7 @@ private:
+@@ -108,7 +116,7 @@ private:
  
  	// Methods associated with unserializing static props
  	void UnserializeModelDict( CUtlBuffer& buf );
@@ -2776,7 +3561,18 @@ index f4f04a6..45acaf5 100644
  	void UnserializeStaticProps();
  
  	// Creates a collision model
-@@ -147,6 +154,7 @@ private:
+@@ -126,6 +134,10 @@ private:
+ 		CUtlBuffer		m_VtxBuf;
+ 		CUtlVector<int>	m_textureShadowIndex;	// each texture has an index if this model casts texture shadows
+ 		CUtlVector<int>	m_triangleMaterialIndex;// each triangle has an index if this model casts texture shadows
++		// Old Source compilers: the convex hulls of the meshes of a model without a collision
++		// model (3 points a triangle, and how many triangles each mesh has; see hullpoints.h)
++		CUtlVector<Vector>	m_HullTris;
++		CUtlVector<int>		m_HullCounts;
+ 	};
+ 
+ 	struct MeshData_t
+@@ -147,6 +159,7 @@ private:
  		CUtlVector<MeshData_t>	m_MeshData;
  		int                     m_Flags;
  		bool					m_bLightingOriginValid;
@@ -2784,7 +3580,7 @@ index f4f04a6..45acaf5 100644
  	};
  
  	// Enumeration context
-@@ -162,9 +170,24 @@ private:
+@@ -162,9 +175,24 @@ private:
  
  	bool m_bIgnoreStaticPropTrace;
  
@@ -2809,7 +3605,48 @@ index f4f04a6..45acaf5 100644
  	void SerializeLighting();
  	void AddPolysForRayTrace();
  	void BuildTriList( CStaticProp &prop );
-@@ -593,6 +616,97 @@ public:
+@@ -252,6 +280,40 @@ static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh, studiohdr_t *pStudi
+ }
+ 
+ 
++//-----------------------------------------------------------------------------
++// Old Source compilers: the same convex hulls, one for each mesh, but as triangles and without
++// the physics library, which takes seconds for a hull of a few hundred points. false: a mesh has
++// none (it is flat).
++//-----------------------------------------------------------------------------
++static bool ComputeHullTriangles( studiohdr_t* pStudioHdr, CUtlVector<Vector> &tris, CUtlVector<int> &counts )
++{
++	for (int body = 0; body < pStudioHdr->numbodyparts; ++body )
++	{
++		mstudiobodyparts_t *pBodyPart = pStudioHdr->pBodypart( body );
++		for( int model = 0; model < pBodyPart->nummodels; ++model )
++		{
++			mstudiomodel_t *pStudioModel = pBodyPart->pModel( model );
++			for( int mesh = 0; mesh < pStudioModel->nummeshes; ++mesh )
++			{
++				mstudiomesh_t *pMesh = pStudioModel->pMesh( mesh );
++				const mstudio_meshvertexdata_t *vertData = pMesh->GetVertexData( (void *)pStudioHdr );
++				if ( !vertData )
++					return false;
++				CUtlVector<Vector*> verts;
++				verts.SetCount( pMesh->numvertices );
++				for ( int i = 0; i < pMesh->numvertices; ++i )
++					verts[i] = vertData->Position( i );
++				int nBefore = tris.Count();
++				if ( !CHullPoints::Triangles( verts.Base(), verts.Count(), tris ) )
++					return false;
++				counts.AddToTail( ( tris.Count() - nBefore ) / 3 );
++			}
++		}
++	}
++	return counts.Count() > 0;
++}
++
++
+ //-----------------------------------------------------------------------------
+ // Computes a convex hull from the studio model
+ //-----------------------------------------------------------------------------
+@@ -593,6 +655,97 @@ public:
  		}
  	}
  	
@@ -2907,7 +3744,7 @@ index f4f04a6..45acaf5 100644
  	int AddMaterialEntry( int shadowTextureIndex, const Vector2D &t0, const Vector2D &t1, const Vector2D &t2 )
  	{
  		int index = m_MaterialEntries.AddToTail();
-@@ -704,12 +818,25 @@ public:
+@@ -704,12 +857,25 @@ public:
  	// this is the list of textures we've loaded
  	// only load each one once
  	CUtlDict< alphatexture_t, unsigned short > m_Textures;
@@ -2933,7 +3770,22 @@ index f4f04a6..45acaf5 100644
  float ComputeCoverageFromTexture( float b0, float b1, float b2, int32 hitID )
  {
  	const float alphaScale = 1.0f / 255.0f;
-@@ -850,15 +977,94 @@ void CVradStaticPropMgr::UnserializeModelDict( CUtlBuffer& buf )
+@@ -809,7 +975,13 @@ void CVradStaticPropMgr::CreateCollisionModel( char const* pModelName )
+ 		m_StaticPropDict[i].m_loadedModel.solidCount = 0;
+ 
+ 		// CPhysCollide* pPhys = CreatePhysCollide( pHdr, pVtxHdr );
+-		m_StaticPropDict[i].m_pModel = ComputeConvexHull( pHdr );
++		// Old Source compilers: not with -StaticPropPolys, nothing uses it then
++		if ( !g_bStaticPropPolys && !ComputeHullTriangles( pHdr, m_StaticPropDict[i].m_HullTris, m_StaticPropDict[i].m_HullCounts ) )
++		{
++			m_StaticPropDict[i].m_HullTris.Purge();
++			m_StaticPropDict[i].m_HullCounts.Purge();
++			m_StaticPropDict[i].m_pModel = ComputeConvexHull( pHdr );
++		}
+ 	}
+ 
+ 	// clone it
+@@ -850,15 +1022,94 @@ void CVradStaticPropMgr::UnserializeModelDict( CUtlBuffer& buf )
  	}
  }
  
@@ -3030,7 +3882,7 @@ index f4f04a6..45acaf5 100644
  		
  		VectorCopy( lump.m_Origin, m_StaticProps[i].m_Origin );
  		VectorCopy( lump.m_Angles, m_StaticProps[i].m_Angles );
-@@ -867,6 +1073,7 @@ void CVradStaticPropMgr::UnserializeModels( CUtlBuffer& buf )
+@@ -867,6 +1118,7 @@ void CVradStaticPropMgr::UnserializeModels( CUtlBuffer& buf )
  		m_StaticProps[i].m_ModelIdx = lump.m_PropType;
  		m_StaticProps[i].m_Handle = TREEDATA_INVALID_HANDLE;
  		m_StaticProps[i].m_Flags = lump.m_Flags;
@@ -3038,7 +3890,7 @@ index f4f04a6..45acaf5 100644
  	}
  }
  
-@@ -882,7 +1089,8 @@ void CVradStaticPropMgr::UnserializeStaticProps()
+@@ -882,7 +1134,8 @@ void CVradStaticPropMgr::UnserializeStaticProps()
  	if (!size)
  		return;
  
@@ -3048,7 +3900,7 @@ index f4f04a6..45acaf5 100644
  	{
  		Error( "Cannot load the static props... encountered a stale map version. Re-vbsp the map." );
  	}
-@@ -896,7 +1104,7 @@ void CVradStaticPropMgr::UnserializeStaticProps()
+@@ -896,7 +1149,7 @@ void CVradStaticPropMgr::UnserializeStaticProps()
  		int count = buf.GetInt();
  		buf.SeekGet( CUtlBuffer::SEEK_CURRENT, count * sizeof(StaticPropLeafLump_t) );
  
@@ -3057,7 +3909,7 @@ index f4f04a6..45acaf5 100644
  	}
  }
  
-@@ -1086,7 +1294,7 @@ void CVradStaticPropMgr::ApplyLightingToStaticProp( CStaticProp &prop, const CCo
+@@ -1086,7 +1339,7 @@ void CVradStaticPropMgr::ApplyLightingToStaticProp( CStaticProp &prop, const CCo
  // sources at each ray termination. Use the winding data to distribute the unique vertexes
  // into the rendering layout.
  //-----------------------------------------------------------------------------
@@ -3066,7 +3918,7 @@ index f4f04a6..45acaf5 100644
  {
  	CUtlVector<badVertex_t>		badVerts;
  
-@@ -1173,10 +1381,21 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
+@@ -1173,10 +1426,21 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
  						else
  						{
  							if (numbounce >= 1)
@@ -3088,7 +3940,7 @@ index f4f04a6..45acaf5 100644
  						}
  						
  						colorVerts[numVertexes].m_bValid = true;
-@@ -1429,6 +1648,23 @@ void CVradStaticPropMgr::ComputeLightingForProp( int iThread, int iStaticProp )
+@@ -1429,6 +1693,23 @@ void CVradStaticPropMgr::ComputeLightingForProp( int iThread, int iStaticProp )
  	ApplyLightingToStaticProp( m_StaticProps[iStaticProp], &results );
  }
  
@@ -3112,7 +3964,7 @@ index f4f04a6..45acaf5 100644
  void CVradStaticPropMgr::ThreadComputeStaticPropLighting( int iThread, void *pUserData )
  {
  	while (1)
-@@ -1436,6 +1672,8 @@ void CVradStaticPropMgr::ThreadComputeStaticPropLighting( int iThread, void *pUs
+@@ -1436,6 +1717,8 @@ void CVradStaticPropMgr::ThreadComputeStaticPropLighting( int iThread, void *pUs
  		int j = GetThreadWork ();
  		if (j == -1)
  			break;
@@ -3121,7 +3973,7 @@ index f4f04a6..45acaf5 100644
  		CComputeStaticPropLightingResults results;
  		g_StaticPropMgr.ComputeLightingForProp( iThread, j );
  	}
-@@ -1457,6 +1695,9 @@ void CVradStaticPropMgr::ComputeLighting( int iThread )
+@@ -1457,6 +1740,9 @@ void CVradStaticPropMgr::ComputeLighting( int iThread )
  
  	StartPacifier( "Computing static prop lighting : " );
  
@@ -3131,7 +3983,7 @@ index f4f04a6..45acaf5 100644
  	// ensure any traces against us are ignored because we have no inherit lighting contribution
  	m_bIgnoreStaticPropTrace = true;
  
-@@ -1473,7 +1714,35 @@ void CVradStaticPropMgr::ComputeLighting( int iThread )
+@@ -1473,7 +1759,35 @@ void CVradStaticPropMgr::ComputeLighting( int iThread )
  	}
  	else
  	{
@@ -3167,7 +4019,7 @@ index f4f04a6..45acaf5 100644
  	}
  
  	// restore default
-@@ -1501,6 +1770,13 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+@@ -1501,6 +1815,13 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
  	Vector fullCoverage;
  	fullCoverage.x = 1.0f;
  
@@ -3181,7 +4033,40 @@ index f4f04a6..45acaf5 100644
  	for ( int nProp = 0; nProp < count; ++nProp )
  	{
  		CStaticProp &prop = m_StaticProps[nProp];
-@@ -1519,16 +1795,37 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+@@ -1512,23 +1833,69 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+ 		// If not using static prop polys, use AABB
+ 		if ( !g_bStaticPropPolys )
+ 		{
+-			if ( dict.m_pModel )
++			if ( dict.m_HullCounts.Count() )
++			{
++				// Old Source compilers: the hulls made without the physics library, as below
++				VMatrix xform;
++				xform.SetupMatrixOrgAngles ( prop.m_Origin, prop.m_Angles );
++				int nVert = 0;
++				for ( int nConvex = 0; nConvex < dict.m_HullCounts.Count(); ++nConvex )
++				{
++					int nEnd = nVert + dict.m_HullCounts[nConvex] * 3;
++					Vector center( 0.0f, 0.0f, 0.0f );
++					for ( int i = nVert; i < nEnd; ++i )
++						center += xform.VMul4x3( dict.m_HullTris[i] );
++					center *= 1.0f / ( nEnd - nVert );
++					for ( ; nVert < nEnd; nVert += 3 )
++					{
++						Vector verts[3];
++						for ( int i = 0; i < 3; ++i )
++							verts[i] = xform.VMul4x3( dict.m_HullTris[nVert + i] );
++						Vector front = ( verts[0] + verts[1] + verts[2] ) * ( 1.0f / 3.0f ) - center;
++						g_RtEnv.AddTriangle ( TRACE_ID_STATICPROP | nProp, verts[0], verts[1], verts[2], fullCoverage,
++							RayTraceFrontFlag( verts[0], verts[1], verts[2], front ), 0 );
++					}
++				}
++				m_PropFrontKnown[nProp] = true;
++			}
++			else if ( dict.m_pModel )
+ 			{
+ 				VMatrix xform;
+ 				xform.SetupMatrixOrgAngles ( prop.m_Origin, prop.m_Angles );
  				ICollisionQuery *queryModel = s_pPhysCollision->CreateQueryModel( dict.m_pModel );
  				for ( int nConvex = 0; nConvex < queryModel->ConvexCount(); ++nConvex )
  				{
@@ -3220,7 +4105,7 @@ index f4f04a6..45acaf5 100644
  			}
  			else
  			{
-@@ -1551,6 +1848,9 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+@@ -1551,6 +1918,9 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
  		bool bInitTriangles = dict.m_triangleMaterialIndex.Count() ? false : true;
  		int triangleIndex = 0;
  
@@ -3230,7 +4115,7 @@ index f4f04a6..45acaf5 100644
  		// meshes are deeply hierarchial, divided between three stores, follow the white rabbit
  		// body parts -> models -> lod meshes -> strip groups -> strips
  		// the vertices and indices are pooled, the trick is knowing the offset to determine your indexed base 
-@@ -1667,6 +1967,17 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
+@@ -1667,6 +2037,17 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
  // 		printf( "gl %6.3f %6.3f %6.3f 1 0 0\n", XYZ(position1));
  // 		printf( "gl %6.3f %6.3f %6.3f 0 1 0\n", XYZ(position2));
  // 		printf( "gl %6.3f %6.3f %6.3f 0 0 1\n", XYZ(position3));
@@ -3248,7 +4133,7 @@ index f4f04a6..45acaf5 100644
  									g_RtEnv.AddTriangle( TRACE_ID_STATICPROP | nProp,
  														 position1, position2, position3,
  														 color, flags, materialIndex);
-@@ -1913,3 +2224,718 @@ const vertexFileHeader_t * mstudiomodel_t::CacheVertexData( void *pModelData )
+@@ -1913,3 +2294,718 @@ const vertexFileHeader_t * mstudiomodel_t::CacheVertexData( void *pModelData )
  	pActiveStudioHdr->pVertexBase = (void*)pVvdHdr;
  	return pVvdHdr;
  }
@@ -3968,24 +4853,31 @@ index f4f04a6..45acaf5 100644
 +	}
 +}
 diff --git a/src/utils/vvis/flow.cpp b/src/utils/vvis/flow.cpp
-index 716fc1a..c88bfbc 100644
+index 716fc1a..c1809eb 100644
 --- a/src/utils/vvis/flow.cpp
 +++ b/src/utils/vvis/flow.cpp
-@@ -7,6 +7,13 @@
+@@ -7,6 +7,20 @@
  //=============================================================================//
  #include "vis.h"
  #include "vmpi.h"
-+#include <emmintrin.h>
++#include <immintrin.h>
 +#if defined( _MSC_VER )
 +#include <intrin.h>
 +#define FLOW_NOINLINE __declspec( noinline )
++#define FLOW_INLINE __forceinline
++#define FLOW_AVX2
++#define FLOW_ALIGN32 __declspec( align( 32 ) )
 +#else
++#include <cpuid.h>
 +#define FLOW_NOINLINE __attribute__( ( noinline ) )
++#define FLOW_INLINE inline __attribute__( ( always_inline ) )
++#define FLOW_AVX2 __attribute__( ( target( "avx2" ) ) )
++#define FLOW_ALIGN32 __attribute__( ( aligned( 32 ) ) )
 +#endif
  
  int g_TraceClusterStart = -1;
  int g_TraceClusterStop = -1;
-@@ -373,6 +380,452 @@ winding_t	*ClipToSeperators (winding_t *source, winding_t *pass, winding_t *targ
+@@ -373,6 +387,944 @@ winding_t	*ClipToSeperators (winding_t *source, winding_t *pass, winding_t *targ
  }
  
  
@@ -4000,152 +4892,644 @@ index 716fc1a..c88bfbc 100644
 +// the same windings, the same result, without making the planes again for every portal.
 +//-----------------------------------------------------------------------------
 +#define MAX_CACHED_SEPERATORS	64
++#define MAX_SOA_POINTS			16
++
++// The points of a winding, 4 at a time (the places after the last point repeat it, so testing
++// them changes nothing).
++struct soawinding_t
++{
++	int		numpoints;		// 0: more points than fit
++	int		numvecs;
++	__m128	x[MAX_SOA_POINTS/4], y[MAX_SOA_POINTS/4], z[MAX_SOA_POINTS/4];
++};
++
++static FLOW_NOINLINE void LoadWinding (const winding_t *w, soawinding_t *s)
++{
++	int n = w->numpoints;
++	if (n > MAX_SOA_POINTS || n < 1)
++	{
++		s->numpoints = 0;
++		return;
++	}
++	s->numpoints = n;
++	s->numvecs = (n + 3) >> 2;
++	const float *p = &w->points[0].x;
++	int v = 0;
++	for ( ; n >= 4 ; n -= 4, p += 12, v++)
++	{
++		__m128 a = _mm_loadu_ps (p), b = _mm_loadu_ps (p + 4), c = _mm_loadu_ps (p + 8);	// x0 y0 z0 x1, y1 z1 x2 y2, z2 x3 y3 z3
++		__m128 e = _mm_shuffle_ps (b, c, _MM_SHUFFLE (2, 1, 3, 2));		// x2 y2 x3 y3
++		__m128 f = _mm_shuffle_ps (a, b, _MM_SHUFFLE (1, 0, 2, 1));		// y0 z0 y1 z1
++		s->x[v] = _mm_shuffle_ps (a, e, _MM_SHUFFLE (2, 0, 3, 0));
++		s->y[v] = _mm_shuffle_ps (f, e, _MM_SHUFFLE (3, 1, 2, 0));
++		s->z[v] = _mm_shuffle_ps (f, c, _MM_SHUFFLE (3, 0, 3, 1));
++	}
++	if (n)
++	{	// (the places after the last point repeat it)
++		const float *q = n > 1 ? p + 3 : p, *r = n > 2 ? p + 6 : q;
++		__m128 c = _mm_load_ss (r), d = _mm_load_ss (r + 1), e = _mm_load_ss (r + 2);
++		s->x[v] = _mm_movelh_ps (_mm_unpacklo_ps (_mm_load_ss (p), _mm_load_ss (q)), _mm_unpacklo_ps (c, c));
++		s->y[v] = _mm_movelh_ps (_mm_unpacklo_ps (_mm_load_ss (p + 1), _mm_load_ss (q + 1)), _mm_unpacklo_ps (d, d));
++		s->z[v] = _mm_movelh_ps (_mm_unpacklo_ps (_mm_load_ss (p + 2), _mm_load_ss (q + 2)), _mm_unpacklo_ps (e, e));
++	}
++}
++
++// dot > ON_VIS_EPSILON and dot < -ON_VIS_EPSILON compare a float with the double 0.01; the float
++// next to it is a little smaller, so the same comparison with that float gives the same answer
++static const float s_visEps = 0.01f;
++
++// a winding of the stack with these points
++static winding_t *StoreWinding (const soawinding_t *s, pstack_t *stack)
++{
++	winding_t *w = AllocStackWinding (stack);
++	const float *x = (const float *)s->x, *y = (const float *)s->y, *z = (const float *)s->z;
++	w->numpoints = s->numpoints;
++	for (int i=0 ; i<s->numpoints ; i++)
++	{
++		w->points[i].x = x[i];
++		w->points[i].y = y[i];
++		w->points[i].z = z[i];
++	}
++	return w;
++}
++
++// ChopWinding's first loop: how far the points are from the plane, and which are in front of it
++// and which behind (a bit for each point)
++struct windingsides_t
++{
++	__m128	dists[MAX_SOA_POINTS/4];
++	int		front, back;
++};
++
++static FLOW_INLINE void WindingSides (const soawinding_t *w, const plane_t *split, windingsides_t *s)
++{
++	__m128 nx = _mm_set1_ps (split->normal.x), ny = _mm_set1_ps (split->normal.y), nz = _mm_set1_ps (split->normal.z);
++	__m128 dist = _mm_set1_ps (split->dist);
++	__m128 eps = _mm_set1_ps (s_visEps), neps = _mm_set1_ps (-s_visEps);
++	int front = 0, back = 0;
++	for (int i=0 ; i<w->numvecs ; i++)
++	{
++		__m128 d = _mm_add_ps (_mm_add_ps (_mm_mul_ps (w->x[i], nx), _mm_mul_ps (w->y[i], ny)), _mm_mul_ps (w->z[i], nz));
++		d = _mm_sub_ps (d, dist);
++		s->dists[i] = d;
++		front |= _mm_movemask_ps (_mm_cmpgt_ps (d, eps)) << (i*4);
++		back |= _mm_movemask_ps (_mm_cmplt_ps (d, neps)) << (i*4);
++	}
++	s->front = front;
++	s->back = back;
++}
++
++// ChopWinding's second loop, from the distances WindingSides worked out: the part of in on the
++// front side goes to out. false: it can't be chopped (too many points) and stays as it is.
++static bool ChopSoa (const soawinding_t *in, const windingsides_t *s, const plane_t *split, soawinding_t *out)
++{
++	const float *x = (const float *)in->x, *y = (const float *)in->y, *z = (const float *)in->z, *dists = (const float *)s->dists;
++	float *ox = (float *)out->x, *oy = (float *)out->y, *oz = (float *)out->z;
++	const int n = in->numpoints;
++	const Vector &normal = split->normal;
++	const bool axial = normal.x == 1 || normal.x == -1 || normal.y == 1 || normal.y == -1 || normal.z == 1 || normal.z == -1;
++	int num = 0;
++	int front = s->front, back = s->back;
++	for (int i=0 ; i<n ; i++, front >>= 1, back >>= 1)
++	{
++		if (num == MAX_POINTS_ON_FIXED_WINDING)
++			return false;		// can't chop -- fall back to original
++		int next = i + 1 == n ? 0 : i + 1;
++		if (!(back & 1))
++		{	// in front or on the plane
++			ox[num] = x[i];
++			oy[num] = y[i];
++			oz[num] = z[i];
++			num++;
++			if (!(front & 1))
++				continue;
++			// the next one not behind: nothing to split
++			if (!(s->back & (1 << next)))
++				continue;
++		}
++		else if (!(s->front & (1 << next)))
++			continue;
++		if (num == MAX_POINTS_ON_FIXED_WINDING)
++			return false;		// can't chop -- fall back to original
++
++		// generate a split point
++		float dot = dists[i] / (dists[i] - dists[next]);
++		if (!axial)
++		{
++			ox[num] = x[i] + dot*(x[next]-x[i]);
++			oy[num] = y[i] + dot*(y[next]-y[i]);
++			oz[num] = z[i] + dot*(z[next]-z[i]);
++		}
++		else
++		{	// avoid round off error when possible
++			ox[num] = normal.x == 1 ? split->dist : normal.x == -1 ? -split->dist : x[i] + dot*(x[next]-x[i]);
++			oy[num] = normal.y == 1 ? split->dist : normal.y == -1 ? -split->dist : y[i] + dot*(y[next]-y[i]);
++			oz[num] = normal.z == 1 ? split->dist : normal.z == -1 ? -split->dist : z[i] + dot*(z[next]-z[i]);
++		}
++		num++;
++	}
++	out->numpoints = num;
++	out->numvecs = (num + 3) >> 2;
++	for (int i=num ; i & 3 ; i++)
++	{
++		ox[i] = ox[num-1];
++		oy[i] = oy[num-1];
++		oz[i] = oz[num-1];
++	}
++	return true;
++}
++
++// ChopWinding for a winding that was not loaded yet
++static FLOW_NOINLINE winding_t *ChopOnce (winding_t *in, pstack_t *stack, plane_t *split)
++{
++	soawinding_t t, r;
++	LoadWinding (in, &t);
++	if (!t.numpoints)
++		return ChopWinding (in, stack, split);
++	windingsides_t s;
++	WindingSides (&t, split, &s);
++	if (!s.back)
++		return in;		// completely on front side
++	if (!s.front)
++	{
++		FreeStackWinding (in, stack);
++		return NULL;
++	}
++	if (!ChopSoa (&t, &s, split, &r))
++		return in;
++	FreeStackWinding (in, stack);
++	return StoreWinding (&r, stack);
++}
 +
 +struct sepcache_t
 +{
-+	int			count;		// -1: not made yet, -2: more than fit (ClipToSeperators is used)
++	int			count;		// -1: not begun, -2: more than fit (ClipToSeperators is used)
++	int			nextEdge;	// the edges of source before this one are done
++	float		slack;		// how far a distance of these points in floats can be off
++	soawinding_t	source, pass;
 +	plane_t		planes[MAX_CACHED_SEPERATORS];
 +};
 +
-+// ClipToSeperators' loops, with the chop replaced by keeping the plane
-+static void MakeSeperators (winding_t *source, winding_t *pass, bool flipclip, sepcache_t *cache)
++// How ClipToSeperators works, compiled for a 32-bit processor (as Valve's vvis is): the normals,
++// the planes' distances and the chopping in floats, but the length of a normal and which side of
++// the plane a point is on in doubles. The same is done here. For the sides, floats are enough
++// unless the distance is about ON_VIS_EPSILON: only then it is worked out in doubles.
++struct FLOW_ALIGN32 sepnormals_t
 +{
-+	int			i, j, k, l;
-+	plane_t		plane;
-+	Vector		v1, v2;
-+	float		d;
-+	vec_t		length;
-+	int			counts[3];
-+	bool		fliptest;
-+	int			count = 0;
++	float	x[8], y[8], z[8], dist[8];
++};
 +
-+// check all combinations	
-+	for (i=0 ; i<source->numpoints ; i++)
++static const double s_visEpsDouble = ON_VIS_EPSILON;
++
++// Which of the 4 planes from first on have the point in front and which behind (a bit for each)
++static FLOW_NOINLINE int ExactSides (const sepnormals_t *n, int first, float x, float y, float z)
++{
++	int sides = 0;
++	const __m128d px = _mm_cvtps_pd (_mm_set1_ps (x)), py = _mm_cvtps_pd (_mm_set1_ps (y)), pz = _mm_cvtps_pd (_mm_set1_ps (z));
++	const __m128d eps = _mm_set1_pd (s_visEpsDouble), neps = _mm_set1_pd (-s_visEpsDouble);
++	for (int i=0 ; i<4 ; i+=2)
 +	{
-+		l = (i+1)%source->numpoints;
-+		VectorSubtract (source->points[l] , source->points[i], v1);
-+
-+	// fing a vertex of pass that makes a plane that puts all of the
-+	// vertexes of pass on the front side and all of the vertexes of
-+	// source on the back side
-+		for (j=0 ; j<pass->numpoints ; j++)
-+		{
-+			VectorSubtract (pass->points[j], source->points[i], v2);
-+
-+			plane.normal[0] = v1[1]*v2[2] - v1[2]*v2[1];
-+			plane.normal[1] = v1[2]*v2[0] - v1[0]*v2[2];
-+			plane.normal[2] = v1[0]*v2[1] - v1[1]*v2[0];
-+			
-+		// if points don't make a valid plane, skip it
-+
-+			length = plane.normal[0] * plane.normal[0]
-+			+ plane.normal[1] * plane.normal[1]
-+			+ plane.normal[2] * plane.normal[2];
-+			
-+			if (length < ON_VIS_EPSILON)
-+				continue;
-+
-+			length = 1/sqrt(length);
-+			
-+			plane.normal[0] *= length;
-+			plane.normal[1] *= length;
-+			plane.normal[2] *= length;
-+
-+			plane.dist = DotProduct (pass->points[j], plane.normal);
-+
-+		//
-+		// find out which side of the generated seperating plane has the
-+		// source portal
-+		//
-+			fliptest = false;
-+			for (k=0 ; k<source->numpoints ; k++)
-+			{
-+				if (k == i || k == l)
-+					continue;
-+				d = DotProduct (source->points[k], plane.normal) - plane.dist;
-+				if (d < -ON_VIS_EPSILON)
-+				{	// source is on the negative side, so we want all
-+					// pass and target on the positive side
-+					fliptest = false;
-+					break;
-+				}
-+				else if (d > ON_VIS_EPSILON)
-+				{	// source is on the positive side, so we want all
-+					// pass and target on the negative side
-+					fliptest = true;
-+					break;
-+				}
-+			}
-+			if (k == source->numpoints)
-+				continue;		// planar with source portal
-+		//
-+		// flip the normal if the source portal is backwards
-+		//
-+			if (fliptest)
-+			{
-+				VectorSubtract (vec3_origin, plane.normal, plane.normal);
-+				plane.dist = -plane.dist;
-+			}
-+		//
-+		// if all of the pass portal points are now on the positive side,
-+		// this is the seperating plane
-+		//
-+			counts[0] = counts[1] = counts[2] = 0;
-+			for (k=0 ; k<pass->numpoints ; k++)
-+			{
-+				if (k==j)
-+					continue;
-+				d = DotProduct (pass->points[k], plane.normal) - plane.dist;
-+				if (d < -ON_VIS_EPSILON)
-+					break;
-+				else if (d > ON_VIS_EPSILON)
-+					counts[0]++;
-+				else
-+					counts[2]++;
-+			}
-+			if (k != pass->numpoints)
-+				continue;	// points on negative side, not a seperating plane
-+				
-+			if (!counts[0])
-+				continue;	// planar with seperating plane
-+		//
-+		// flip the normal if we want the back side
-+		//
-+			if (flipclip)
-+			{
-+				VectorSubtract (vec3_origin, plane.normal, plane.normal);
-+				plane.dist = -plane.dist;
-+			}
-+			
-+		//
-+		// keep the seperating plane
-+		//
-+			if (count == MAX_CACHED_SEPERATORS)
-+			{
-+				cache->count = -2;
-+				return;
-+			}
-+			cache->planes[count++] = plane;
-+		}
++#define FLOW_TWO( p ) _mm_cvtps_pd (_mm_castsi128_ps (_mm_loadl_epi64 ((const __m128i *)&(p)[first + i])))
++		__m128d d = _mm_add_pd (_mm_add_pd (_mm_mul_pd (px, FLOW_TWO (n->x)), _mm_mul_pd (py, FLOW_TWO (n->y))), _mm_mul_pd (pz, FLOW_TWO (n->z)));
++		d = _mm_sub_pd (d, FLOW_TWO (n->dist));
++#undef FLOW_TWO
++		sides |= _mm_movemask_pd (_mm_cmpgt_pd (d, eps)) << i;
++		sides |= _mm_movemask_pd (_mm_cmplt_pd (d, neps)) << (i + 4);
 +	}
-+	cache->count = count;
++	return sides;
 +}
 +
-+// ClipToSeperators with the planes made once
-+static winding_t *ClipToCachedSeperators (sepcache_t *cache, winding_t *source, winding_t *pass, winding_t *target, bool flipclip, pstack_t *stack)
++// keeps the planes whose bit is set, in order; false: they don't fit
++static FLOW_INLINE bool KeepPlanes (sepcache_t *cache, const float *rows, int which)
++{
++	int count = cache->count;
++	for ( ; which ; which >>= 1, rows += 4)
++	{
++		if (!(which & 1))
++			continue;
++		if (count == MAX_CACHED_SEPERATORS)
++		{
++			cache->count = -2;
++			return false;
++		}
++		_mm_storeu_ps (&cache->planes[count++].normal.x, _mm_load_ps (rows));
++	}
++	cache->count = count;
++	return true;
++}
++
++// ClipToSeperators' loop for one edge of source, with all points of pass at once and the chop
++// replaced by keeping the plane: the same operations on the same numbers, in the same order.
++static FLOW_NOINLINE void MakeEdgeSeperators (sepcache_t *cache, bool flipclip)
++{
++	const soawinding_t &src = cache->source, &pas = cache->pass;
++	const float *sx = (const float *)src.x, *sy = (const float *)src.y, *sz = (const float *)src.z;
++	const float *px = (const float *)pas.x, *py = (const float *)pas.y, *pz = (const float *)pas.z;
++	const __m128 zero = _mm_setzero_ps ();
++	const __m128 eps = _mm_set1_ps (s_visEps), neps = _mm_set1_ps (-s_visEps);
++	const __m128 slack = _mm_load1_ps (&cache->slack);
++	int i = cache->nextEdge++;
++	int l = i + 1 == src.numpoints ? 0 : i + 1;
++	__m128 ox = _mm_load1_ps (&sx[i]), oy = _mm_load1_ps (&sy[i]), oz = _mm_load1_ps (&sz[i]);
++	__m128 v1x = _mm_sub_ps (_mm_load1_ps (&sx[l]), ox), v1y = _mm_sub_ps (_mm_load1_ps (&sy[l]), oy), v1z = _mm_sub_ps (_mm_load1_ps (&sz[l]), oz);
++	sepnormals_t n;
++
++	for (int v=0 ; v<pas.numvecs ; v++)
++	{
++		__m128 v2x = _mm_sub_ps (pas.x[v], ox), v2y = _mm_sub_ps (pas.y[v], oy), v2z = _mm_sub_ps (pas.z[v], oz);
++		__m128 nx = _mm_sub_ps (_mm_mul_ps (v1y, v2z), _mm_mul_ps (v1z, v2y));
++		__m128 ny = _mm_sub_ps (_mm_mul_ps (v1z, v2x), _mm_mul_ps (v1x, v2z));
++		__m128 nz = _mm_sub_ps (_mm_mul_ps (v1x, v2y), _mm_mul_ps (v1y, v2x));
++
++		// if points don't make a valid plane, skip it
++		__m128 length;
++		int valid = v == pas.numvecs - 1 ? (1 << (pas.numpoints - v*4)) - 1 : 15;
++		{
++			__m128d ax = _mm_cvtps_pd (nx), ay = _mm_cvtps_pd (ny), az = _mm_cvtps_pd (nz);
++			__m128d a = _mm_add_pd (_mm_add_pd (_mm_mul_pd (ax, ax), _mm_mul_pd (ay, ay)), _mm_mul_pd (az, az));
++			ax = _mm_cvtps_pd (_mm_movehl_ps (nx, nx));
++			ay = _mm_cvtps_pd (_mm_movehl_ps (ny, ny));
++			az = _mm_cvtps_pd (_mm_movehl_ps (nz, nz));
++			__m128d b = _mm_add_pd (_mm_add_pd (_mm_mul_pd (ax, ax), _mm_mul_pd (ay, ay)), _mm_mul_pd (az, az));
++			__m128d small = _mm_set1_pd (s_visEpsDouble), one = _mm_set1_pd (1.0);
++			valid &= ~(_mm_movemask_pd (_mm_cmplt_pd (a, small)) | _mm_movemask_pd (_mm_cmplt_pd (b, small)) << 2);
++			if (!valid)
++				continue;
++			length = _mm_movelh_ps (_mm_cvtpd_ps (_mm_div_pd (one, _mm_sqrt_pd (a))), _mm_cvtpd_ps (_mm_div_pd (one, _mm_sqrt_pd (b))));
++		}
++		nx = _mm_mul_ps (nx, length);
++		ny = _mm_mul_ps (ny, length);
++		nz = _mm_mul_ps (nz, length);
++		__m128 dist = _mm_add_ps (_mm_add_ps (_mm_mul_ps (pas.x[v], nx), _mm_mul_ps (pas.y[v], ny)), _mm_mul_ps (pas.z[v], nz));
++		_mm_store_ps (n.x, nx);
++		_mm_store_ps (n.y, ny);
++		_mm_store_ps (n.z, nz);
++		_mm_store_ps (n.dist, dist);
++
++#define FLOW_SIDES( X, Y, Z, k, gt, lt ) \
++		{ \
++			__m128 d = _mm_add_ps (_mm_add_ps (_mm_mul_ps (_mm_load1_ps (&X[k]), nx), _mm_mul_ps (_mm_load1_ps (&Y[k]), ny)), _mm_mul_ps (_mm_load1_ps (&Z[k]), nz)); \
++			d = _mm_sub_ps (d, dist); \
++			gt = _mm_movemask_ps (_mm_cmpgt_ps (d, eps)); \
++			lt = _mm_movemask_ps (_mm_cmplt_ps (d, neps)); \
++			d = _mm_max_ps (d, _mm_sub_ps (zero, d)); \
++			d = _mm_sub_ps (d, eps); \
++			d = _mm_max_ps (d, _mm_sub_ps (zero, d)); \
++			if (_mm_movemask_ps (_mm_cmple_ps (d, slack)) & valid) \
++			{ \
++				lt = ExactSides (&n, 0, X[k], Y[k], Z[k]); \
++				gt = lt & 15; \
++				lt >>= 4; \
++			} \
++		}
++
++		// which side of the plane has the source portal: its first point that isn't on it tells
++		int told = 0, flip = 0;
++		for (int k=0 ; k<src.numpoints ; k++)
++		{
++			if (k == i || k == l)
++				continue;
++			int gt, lt;
++			FLOW_SIDES (sx, sy, sz, k, gt, lt);
++			flip |= gt & ~told;
++			told |= gt | lt;
++			if (!(valid & ~told))
++				break;
++		}
++		valid &= told;		// else planar with source portal
++		if (!valid)
++			continue;
++
++		// flip the plane if the source portal is backwards
++		if (flip)
++		{
++			__m128i bits = _mm_set_epi32 (8, 4, 2, 1);
++			__m128 f = _mm_castsi128_ps (_mm_cmpeq_epi32 (_mm_and_si128 (_mm_set1_epi32 (flip), bits), bits));
++			nx = _mm_or_ps (_mm_and_ps (f, _mm_sub_ps (zero, nx)), _mm_andnot_ps (f, nx));
++			ny = _mm_or_ps (_mm_and_ps (f, _mm_sub_ps (zero, ny)), _mm_andnot_ps (f, ny));
++			nz = _mm_or_ps (_mm_and_ps (f, _mm_sub_ps (zero, nz)), _mm_andnot_ps (f, nz));
++			dist = _mm_xor_ps (dist, _mm_and_ps (f, _mm_castsi128_ps (_mm_set1_epi32 ((int)0x80000000))));
++			_mm_store_ps (n.x, nx);
++			_mm_store_ps (n.y, ny);
++			_mm_store_ps (n.z, nz);
++			_mm_store_ps (n.dist, dist);
++		}
++
++		// all of the other pass portal points must be on the positive side, not all on the plane
++		int front = 0;
++		for (int k=0 ; k<pas.numpoints ; k++)
++		{
++			int gt, lt;
++			FLOW_SIDES (px, py, pz, k, gt, lt);
++			int others = (k >> 2) == v ? ~(1 << (k & 3)) : ~0;	// (its own point doesn't count)
++			front |= gt & others;
++			valid &= ~(lt & others);
++			if (!valid)
++				break;
++		}
++#undef FLOW_SIDES
++		valid &= front;
++		if (!valid)
++			continue;
++
++		if (flipclip)
++		{
++			nx = _mm_sub_ps (zero, nx);
++			ny = _mm_sub_ps (zero, ny);
++			nz = _mm_sub_ps (zero, nz);
++			dist = _mm_xor_ps (dist, _mm_castsi128_ps (_mm_set1_epi32 ((int)0x80000000)));
++		}
++		_MM_TRANSPOSE4_PS (nx, ny, nz, dist);
++		float *rows = (float *)&n;
++		_mm_store_ps (rows, nx);
++		_mm_store_ps (rows + 4, ny);
++		_mm_store_ps (rows + 8, nz);
++		_mm_store_ps (rows + 12, dist);
++		if (!KeepPlanes (cache, rows, valid))
++			return;
++	}
++}
++
++// ExactSides for 8 planes (AVX2)
++static FLOW_NOINLINE FLOW_AVX2 int ExactSides8 (const sepnormals_t *n, const float *x, const float *y, const float *z)
++{
++	int sides = 0;
++	const __m256d px = _mm256_cvtps_pd (_mm_broadcast_ss (x)), py = _mm256_cvtps_pd (_mm_broadcast_ss (y)), pz = _mm256_cvtps_pd (_mm_broadcast_ss (z));
++	const __m256d eps = _mm256_broadcast_sd (&s_visEpsDouble), neps = _mm256_sub_pd (_mm256_setzero_pd (), eps);
++	for (int i=0 ; i<8 ; i+=4)
++	{
++#define FLOW_FOUR( p ) _mm256_cvtps_pd (_mm256_castps256_ps128 (_mm256_broadcast_ps ((const __m128 *)&(p)[i])))
++		__m256d d = _mm256_add_pd (_mm256_add_pd (_mm256_mul_pd (px, FLOW_FOUR (n->x)), _mm256_mul_pd (py, FLOW_FOUR (n->y))), _mm256_mul_pd (pz, FLOW_FOUR (n->z)));
++		d = _mm256_sub_pd (d, FLOW_FOUR (n->dist));
++#undef FLOW_FOUR
++		sides |= _mm256_movemask_pd (_mm256_cmp_pd (d, eps, _CMP_GT_OQ)) << i;
++		sides |= _mm256_movemask_pd (_mm256_cmp_pd (d, neps, _CMP_LT_OQ)) << (i + 8);
++	}
++	_mm256_zeroupper ();
++	return sides;
++}
++
++// The planes MakeEdgeSeperators would make for two edges of source, both at once (AVX2), when
++// pass has at most 4 points: they go to n (4 floats each), the return value tells which are
++// separating planes. Only 256-bit operations are used: mixed with others, which the compiler
++// encodes the old way in a 32-bit program, the processor waits at every change between them.
++static FLOW_NOINLINE FLOW_AVX2 int TwoEdgesPlanes (const sepcache_t *cache, int i, bool flipclip, sepnormals_t *n)
++{
++	const soawinding_t &src = cache->source, &pas = cache->pass;
++	const float *sx = (const float *)src.x, *sy = (const float *)src.y, *sz = (const float *)src.z;
++	const float *px = (const float *)pas.x, *py = (const float *)pas.y, *pz = (const float *)pas.z;
++	const __m256 zero = _mm256_setzero_ps ();
++	const __m256 eps = _mm256_broadcast_ss (&s_visEps), slack = _mm256_broadcast_ss (&cache->slack);
++	int l = i + 1, l2 = i + 2 == src.numpoints ? 0 : i + 2;
++#define FLOW_PAIR( p, a, b ) _mm256_insertf128_ps (_mm256_castps128_ps256 (_mm_broadcast_ss (&p[a])), _mm_broadcast_ss (&p[b]), 1)
++	__m256 ox = FLOW_PAIR (sx, i, l), oy = FLOW_PAIR (sy, i, l), oz = FLOW_PAIR (sz, i, l);
++	__m256 v1x = _mm256_sub_ps (FLOW_PAIR (sx, l, l2), ox), v1y = _mm256_sub_ps (FLOW_PAIR (sy, l, l2), oy), v1z = _mm256_sub_ps (FLOW_PAIR (sz, l, l2), oz);
++#undef FLOW_PAIR
++	__m256 v2x = _mm256_sub_ps (_mm256_broadcast_ps (&pas.x[0]), ox), v2y = _mm256_sub_ps (_mm256_broadcast_ps (&pas.y[0]), oy), v2z = _mm256_sub_ps (_mm256_broadcast_ps (&pas.z[0]), oz);
++	__m256 nx = _mm256_sub_ps (_mm256_mul_ps (v1y, v2z), _mm256_mul_ps (v1z, v2y));
++	__m256 ny = _mm256_sub_ps (_mm256_mul_ps (v1z, v2x), _mm256_mul_ps (v1x, v2z));
++	__m256 nz = _mm256_sub_ps (_mm256_mul_ps (v1x, v2y), _mm256_mul_ps (v1y, v2x));
++
++	int valid = (1 << pas.numpoints) - 1;
++	valid |= valid << 4;
++	__m256 length;
++	{
++		__m256d ax = _mm256_cvtps_pd (_mm256_castps256_ps128 (nx)), ay = _mm256_cvtps_pd (_mm256_castps256_ps128 (ny)), az = _mm256_cvtps_pd (_mm256_castps256_ps128 (nz));
++		__m256d a = _mm256_add_pd (_mm256_add_pd (_mm256_mul_pd (ax, ax), _mm256_mul_pd (ay, ay)), _mm256_mul_pd (az, az));
++		ax = _mm256_cvtps_pd (_mm256_extractf128_ps (nx, 1));
++		ay = _mm256_cvtps_pd (_mm256_extractf128_ps (ny, 1));
++		az = _mm256_cvtps_pd (_mm256_extractf128_ps (nz, 1));
++		__m256d b = _mm256_add_pd (_mm256_add_pd (_mm256_mul_pd (ax, ax), _mm256_mul_pd (ay, ay)), _mm256_mul_pd (az, az));
++		__m256d small = _mm256_broadcast_sd (&s_visEpsDouble), one = _mm256_set1_pd (1.0);
++		valid &= ~(_mm256_movemask_pd (_mm256_cmp_pd (a, small, _CMP_LT_OQ)) | _mm256_movemask_pd (_mm256_cmp_pd (b, small, _CMP_LT_OQ)) << 4);
++		length = _mm256_insertf128_ps (_mm256_castps128_ps256 (_mm256_cvtpd_ps (_mm256_div_pd (one, _mm256_sqrt_pd (a)))), _mm256_cvtpd_ps (_mm256_div_pd (one, _mm256_sqrt_pd (b))), 1);
++	}
++	nx = _mm256_mul_ps (nx, length);
++	ny = _mm256_mul_ps (ny, length);
++	nz = _mm256_mul_ps (nz, length);
++	__m256 dist = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (_mm256_broadcast_ps (&pas.x[0]), nx), _mm256_mul_ps (_mm256_broadcast_ps (&pas.y[0]), ny)), _mm256_mul_ps (_mm256_broadcast_ps (&pas.z[0]), nz));
++	_mm256_store_ps (n->x, nx);
++	_mm256_store_ps (n->y, ny);
++	_mm256_store_ps (n->z, nz);
++	_mm256_store_ps (n->dist, dist);
++
++#define FLOW_SIDES( X, Y, Z, k, gt, lt ) \
++	{ \
++		__m256 d = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (_mm256_broadcast_ss (&X[k]), nx), _mm256_mul_ps (_mm256_broadcast_ss (&Y[k]), ny)), _mm256_mul_ps (_mm256_broadcast_ss (&Z[k]), nz)); \
++		d = _mm256_sub_ps (d, dist); \
++		__m256 m = _mm256_sub_ps (zero, d); \
++		gt = _mm256_movemask_ps (_mm256_cmp_ps (d, eps, _CMP_GT_OQ)); \
++		lt = _mm256_movemask_ps (_mm256_cmp_ps (m, eps, _CMP_GT_OQ)); \
++		d = _mm256_sub_ps (_mm256_max_ps (d, m), eps); \
++		d = _mm256_max_ps (d, _mm256_sub_ps (zero, d)); \
++		if (_mm256_movemask_ps (_mm256_cmp_ps (d, slack, _CMP_LE_OQ)) & valid) \
++		{ \
++			lt = ExactSides8 (n, &X[k], &Y[k], &Z[k]); \
++			gt = lt & 255; \
++			lt >>= 8; \
++		} \
++	}
++
++	int told = 0, flip = 0;
++	for (int k=0 ; k<src.numpoints ; k++)
++	{
++		// (a point of an edge doesn't count for that edge)
++		int use = (k == i || k == l ? 0 : 15) | (k == l || k == l2 ? 0 : 240);
++		if (!use)
++			continue;
++		int gt, lt;
++		FLOW_SIDES (sx, sy, sz, k, gt, lt);
++		flip |= gt & use & ~told;
++		told |= (gt | lt) & use;
++	}
++	valid &= told;		// else planar with source portal
++	if (valid)
++	{
++		const __m256 sign = _mm256_castsi256_ps (_mm256_set1_epi32 ((int)0x80000000));
++		__m256i bits = _mm256_setr_epi32 (1, 2, 4, 8, 16, 32, 64, 128);
++		__m256 f = _mm256_castsi256_ps (_mm256_cmpeq_epi32 (_mm256_and_si256 (_mm256_set1_epi32 (flip), bits), bits));
++		nx = _mm256_blendv_ps (nx, _mm256_sub_ps (zero, nx), f);
++		ny = _mm256_blendv_ps (ny, _mm256_sub_ps (zero, ny), f);
++		nz = _mm256_blendv_ps (nz, _mm256_sub_ps (zero, nz), f);
++		dist = _mm256_xor_ps (dist, _mm256_and_ps (f, sign));
++		_mm256_store_ps (n->x, nx);
++		_mm256_store_ps (n->y, ny);
++		_mm256_store_ps (n->z, nz);
++		_mm256_store_ps (n->dist, dist);
++
++		int front = 0;
++		for (int k=0 ; k<pas.numpoints ; k++)
++		{
++			int gt, lt;
++			FLOW_SIDES (px, py, pz, k, gt, lt);
++			int others = ~(17 << k);	// (its own point doesn't count)
++			front |= gt & others;
++			valid &= ~(lt & others);
++		}
++		valid &= front;
++		if (valid)
++		{
++			if (flipclip)
++			{
++				nx = _mm256_sub_ps (zero, nx);
++				ny = _mm256_sub_ps (zero, ny);
++				nz = _mm256_sub_ps (zero, nz);
++				dist = _mm256_xor_ps (dist, sign);
++			}
++			__m256 a = _mm256_unpacklo_ps (nx, ny), b = _mm256_unpackhi_ps (nx, ny), c = _mm256_unpacklo_ps (nz, dist), e = _mm256_unpackhi_ps (nz, dist);
++			__m256 r0 = _mm256_shuffle_ps (a, c, 0x44), r1 = _mm256_shuffle_ps (a, c, 0xEE), r2 = _mm256_shuffle_ps (b, e, 0x44), r3 = _mm256_shuffle_ps (b, e, 0xEE);
++			float *rows = (float *)n;
++			_mm256_store_ps (rows, _mm256_permute2f128_ps (r0, r1, 0x20));
++			_mm256_store_ps (rows + 8, _mm256_permute2f128_ps (r2, r3, 0x20));
++			_mm256_store_ps (rows + 16, _mm256_permute2f128_ps (r0, r1, 0x31));
++			_mm256_store_ps (rows + 24, _mm256_permute2f128_ps (r2, r3, 0x31));
++		}
++	}
++#undef FLOW_SIDES
++	_mm256_zeroupper ();
++	return valid;
++}
++
++static FLOW_NOINLINE void MakeTwoEdgesSeperators (sepcache_t *cache, bool flipclip)
++{
++	sepnormals_t n;
++	int i = cache->nextEdge;
++	cache->nextEdge += 2;
++	int which = TwoEdgesPlanes (cache, i, flipclip, &n);
++	if (which)
++		KeepPlanes (cache, (const float *)&n, which);
++}
++
++// whether the processor and Windows can do AVX2
++static bool HasAVX2 ()
++{
++	unsigned int r[4];
++#if defined( _MSC_VER )
++	__cpuid ((int *)r, 0);
++	if (r[0] < 7)
++		return false;
++	__cpuid ((int *)r, 1);
++#else
++	if (__get_cpuid_max (0, NULL) < 7)
++		return false;
++	__cpuid (1, r[0], r[1], r[2], r[3]);
++#endif
++	if ((r[2] & (1 << 27)) == 0 || (r[2] & (1 << 28)) == 0)
++		return false;		// no XGETBV or no AVX
++	unsigned int lo;
++#if defined( _MSC_VER )
++	lo = (unsigned int)_xgetbv (0);
++	__cpuidex ((int *)r, 7, 0);
++#else
++	unsigned int hi;
++	__asm__ __volatile__ ("xgetbv" : "=a" (lo), "=d" (hi) : "c" (0));
++	__cpuid_count (7, 0, r[0], r[1], r[2], r[3]);
++#endif
++	return (lo & 6) == 6 && (r[1] & (1 << 5)) != 0;
++}
++// Only used when it is asked for (vvis -avx2): it is a little faster still, but these instructions
++// make the processor draw more power, for as long as vvis runs.
++static bool s_useAVX2 =
++#ifdef VISBENCH
++	getenv ("VISBENCH_AVX2") && HasAVX2 ();
++#else
++	false;
++#endif
++
++// false: this processor or Windows can't
++bool UseAVX2 ()
++{
++	s_useAVX2 = HasAVX2 ();
++	return s_useAVX2;
++}
++
++// How far a point's distance from a plane, worked out in floats, can be off: each product and sum
++// is rounded by at most 2^-24 of itself, and together they are at most the length of the point (at
++// most the square root of 3 times its biggest coordinate) for a normal of length 1.
++static float DistanceSlack (const soawinding_t *a, const soawinding_t *b)
++{
++	__m128 big = _mm_setzero_ps (), zero = _mm_setzero_ps ();
++	for (int w=0 ; w<2 ; w++, a=b)
++	{
++		for (int i=0 ; i<a->numvecs ; i++)
++		{
++			__m128 lo = _mm_min_ps (_mm_min_ps (a->x[i], a->y[i]), a->z[i]);
++			__m128 hi = _mm_max_ps (_mm_max_ps (a->x[i], a->y[i]), a->z[i]);
++			big = _mm_max_ps (big, _mm_max_ps (hi, _mm_sub_ps (zero, lo)));
++		}
++	}
++	big = _mm_max_ps (big, _mm_movehl_ps (big, big));
++	big = _mm_max_ss (big, _mm_shuffle_ps (big, big, 1));
++	float f;
++	_mm_store_ss (&f, big);
++	return f * 3.3e-7f + 1e-7f;
++}
++
++// ClipToSeperators with the planes made once, an edge or two at a time when a target needs them
++static FLOW_NOINLINE winding_t *ClipToCachedSeperators (sepcache_t *cache, winding_t *source, winding_t *pass, winding_t *target, bool flipclip, pstack_t *stack)
 +{
 +	if (cache->count == -1)
-+		MakeSeperators (source, pass, flipclip, cache);
-+	if (cache->count < 0)
++	{
++		LoadWinding (source, &cache->source);
++		LoadWinding (pass, &cache->pass);
++		cache->count = cache->source.numpoints && cache->pass.numpoints ? 0 : -2;
++		cache->nextEdge = 0;
++		if (!cache->count)
++			cache->slack = DistanceSlack (&cache->source, &cache->pass);
++	}
++	soawinding_t buf[2];
++	soawinding_t *t = &buf[0], *other = &buf[1];
++	LoadWinding (target, t);
++	if (cache->count < 0 || !t->numpoints)
 +		return ClipToSeperators (source, pass, target, flipclip, stack);
 +
-+	for (int i=0 ; i<cache->count ; i++)
++	bool chopped = false;
++	windingsides_t sides;
++	for (int i=0 ; ; i++)
 +	{
-+		target = ChopWinding (target, stack, &cache->planes[i]);
-+		if (!target)
-+			return NULL;		// target is not visible
++		while (i >= cache->count)
++		{
++			if (cache->nextEdge >= cache->source.numpoints)
++			{
++				if (!chopped)
++					return target;
++				FreeStackWinding (target, stack);
++				return StoreWinding (t, stack);
++			}
++			if (s_useAVX2 && cache->pass.numpoints <= 4 && cache->nextEdge + 2 <= cache->source.numpoints)
++				MakeTwoEdgesSeperators (cache, flipclip);
++			else
++				MakeEdgeSeperators (cache, flipclip);
++			if (cache->count == -2)
++				return ClipToSeperators (source, pass, target, flipclip, stack);
++		}
++		const plane_t *split = &cache->planes[i];
++		WindingSides (t, split, &sides);
++		if (!sides.back)
++			continue;		// completely on front side
++		if (!sides.front)
++		{
++			FreeStackWinding (target, stack);
++			return NULL;	// target is not visible
++		}
++		if (ChopSoa (t, &sides, split, other))
++		{
++			soawinding_t *swap = t;
++			t = other;
++			other = swap;
++			chopped = true;
++		}
 +	}
-+	return target;
++}
++
++
++// the same for a source that was chopped for this portal: planes used once (not inlined, so the
++// planes are not in the recursion's stack frames)
++static FLOW_NOINLINE winding_t *ClipOnce (winding_t *source, winding_t *pass, winding_t *target, bool flipclip, pstack_t *stack)
++{
++	sepcache_t cache;
++	cache.count = -1;
++	return ClipToCachedSeperators (&cache, source, pass, target, flipclip, stack);
 +}
 +
 +
@@ -4177,7 +5561,7 @@ index 716fc1a..c88bfbc 100644
 +	if (!store || depth >= MAX_SEP_LEVELS)
 +		return NULL;
 +	if (!store->levels[depth])
-+		store->levels[depth] = (sepcache_t *)malloc (2 * sizeof(sepcache_t));
++		store->levels[depth] = (sepcache_t *)_mm_malloc (2 * sizeof(sepcache_t), 16);
 +	return store->levels[depth];
 +}
 +
@@ -4438,7 +5822,7 @@ index 716fc1a..c88bfbc 100644
  class CPortalTrace
  {
  public:
-@@ -475,15 +928,17 @@ Flood fill through the leafs
+@@ -475,15 +1427,17 @@ Flood fill through the leafs
  If src_portal is NULL, this is the originating leaf
  ==================
  */
@@ -4459,7 +5843,7 @@ index 716fc1a..c88bfbc 100644
  
  	// Early-out if we're a VMPI worker that's told to exit. If we don't do this here, then the
  	// worker might spin its wheels for a while on an expensive work unit and not be available to the pool.
-@@ -506,8 +961,14 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+@@ -506,8 +1460,14 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
  	stack.leaf = leaf;
  	stack.portal = NULL;
  
@@ -4476,7 +5860,7 @@ index 716fc1a..c88bfbc 100644
  	
  	// check all portals for flowing into other leafs	
  	for (i=0 ; i<leaf->portals.Count() ; i++)
-@@ -516,27 +977,23 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+@@ -516,27 +1476,23 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
  		p = leaf->portals[i];
  		pnum = p - portals;
  
@@ -4510,7 +5894,25 @@ index 716fc1a..c88bfbc 100644
  		
  		if ( !more && CheckBit( thread->base->portalvis, pnum ) )
  		{	// can't see anything new
-@@ -593,26 +1050,42 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+@@ -566,7 +1522,7 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+ 		}
+ 		else	
+ 		{
+-			stack.pass = ChopWinding (p->winding, &stack, &thread->pstack_head.portalplane);
++			stack.pass = ChopOnce (p->winding, &stack, &thread->pstack_head.portalplane);
+ 			if (!stack.pass)
+ 				continue;
+ 		}
+@@ -584,7 +1540,7 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
+ 		}
+ 		else	
+ 		{
+-			stack.source = ChopWinding (prevstack->source, &stack, &backplane);
++			stack.source = ChopOnce (prevstack->source, &stack, &backplane);
+ 			if (!stack.source)
+ 				continue;
+ 		}
+@@ -593,26 +1549,42 @@ void RecursiveLeafFlow (int leafnum, threaddata_t *thread, pstack_t *prevstack)
  		if (!prevstack->pass)
  		{	// the second leaf can only be blocked if coplanar
  
@@ -4541,14 +5943,14 @@ index 716fc1a..c88bfbc 100644
 +		}
 +		else
 +		{
-+			stack.pass = ClipToSeperators (stack.source, prevstack->pass, stack.pass, false, &stack);
++			stack.pass = ClipOnce (stack.source, prevstack->pass, stack.pass, false, &stack);
 +			if (!stack.pass)
 +				continue;
  		
 -		stack.pass = ClipToSeperators (prevstack->pass, stack.source, stack.pass, true, &stack);
 -		if (!stack.pass)
 -			continue;
-+			stack.pass = ClipToSeperators (prevstack->pass, stack.source, stack.pass, true, &stack);
++			stack.pass = ClipOnce (prevstack->pass, stack.source, stack.pass, true, &stack);
 +			if (!stack.pass)
 +				continue;
 +		}
@@ -4565,7 +5967,7 @@ index 716fc1a..c88bfbc 100644
  	}	
  }
  
-@@ -633,6 +1106,9 @@ void PortalFlow (int iThread, int portalnum)
+@@ -633,6 +1605,9 @@ void PortalFlow (int iThread, int portalnum)
  
  	p = sorted_portals[portalnum];
  	p->status = stat_working;
@@ -4575,7 +5977,7 @@ index 716fc1a..c88bfbc 100644
  				
  	c_might = CountBits (p->portalflood, g_numportals*2);
  
-@@ -645,8 +1121,15 @@ void PortalFlow (int iThread, int portalnum)
+@@ -645,8 +1620,15 @@ void PortalFlow (int iThread, int portalnum)
  	for (i=0 ; i<portallongs ; i++)
  		((long *)data.pstack_head.mightsee)[i] = ((long *)p->portalflood)[i];
  
@@ -4583,16 +5985,16 @@ index 716fc1a..c88bfbc 100644
 +	// Old Source compilers: the words of mightsee that have bits
 +	int lo, hi;
 +	BitRange (data.pstack_head.mightsee, portalbytes / 8, &lo, &hi);
-+
-+	RecursiveLeafFlow (p->leaf, &data, &data.pstack_head, lo, hi, GetSeperatorStore (iThread), 0);
  
++	RecursiveLeafFlow (p->leaf, &data, &data.pstack_head, lo, hi, GetSeperatorStore (iThread), 0);
++
 +	// Old Source compilers: the flows given to other threads finish first
 +	if (s_flowTotal)
 +		HelpWithFlows (iThread, &s_pendingTasks[p - portals]);
  
  	p->status = stat_done;
  
-@@ -654,6 +1137,14 @@ void PortalFlow (int iThread, int portalnum)
+@@ -654,6 +1636,14 @@ void PortalFlow (int iThread, int portalnum)
  
  	qprintf ("portal:%4i  mightsee:%4i  cansee:%4i (%i chains)\n", 
  		(int)(p - portals),	c_might, c_can, data.c_chains);
@@ -4608,7 +6010,7 @@ index 716fc1a..c88bfbc 100644
  
  
 diff --git a/src/utils/vvis/vvis.cpp b/src/utils/vvis/vvis.cpp
-index 0fb6138..1e17ef2 100644
+index 0fb6138..7b48847 100644
 --- a/src/utils/vvis/vvis.cpp
 +++ b/src/utils/vvis/vvis.cpp
 @@ -22,6 +22,7 @@
@@ -4638,7 +6040,29 @@ index 0fb6138..1e17ef2 100644
  		RunThreadsOnIndividual (g_numportals*2, true, PortalFlow);
  	}
  }
-@@ -1075,7 +1081,7 @@ int RunVVis( int argc, char **argv )
+@@ -916,6 +922,12 @@ int ParseCommandLine( int argc, char **argv )
+ 			numthreads = atoi (argv[i+1]);
+ 			i++;
+ 		}
++		// Old Source compilers
++		else if (!Q_stricmp(argv[i], "-avx2"))
++		{
++			extern bool UseAVX2 ();
++			Msg( UseAVX2 () ? "avx2 = true\n" : "-avx2: this processor doesn't have AVX2, the option does nothing\n" );
++		}
+ 		else if (!Q_stricmp(argv[i], "-fast"))
+ 		{
+ 			Msg ("fastvis = true\n");
+@@ -1016,6 +1028,8 @@ void PrintUsage( int argc, char **argv )
+ 		"\n"
+ 		"  -v (or -verbose): Turn on verbose output (also shows more command\n"
+ 		"  -fast           : Only do first quick pass on vis calculations.\n"
++		"  -avx2           : Use the processor's AVX2 instructions: a little faster, but the\n"
++		"                    processor draws more power (same result).\n"
+ 		"  -mpi            : Use VMPI to distribute computations.\n"
+ 		"  -low            : Run as an idle-priority process.\n"
+ 		"                    env_fog_controller specifies one.\n"
+@@ -1075,7 +1089,7 @@ int RunVVis( int argc, char **argv )
  	double		start, end;
  
  

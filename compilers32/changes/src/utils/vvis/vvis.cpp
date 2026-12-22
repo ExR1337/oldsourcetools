@@ -922,6 +922,12 @@ int ParseCommandLine( int argc, char **argv )
 			numthreads = atoi (argv[i+1]);
 			i++;
 		}
+		// Old Source compilers
+		else if (!Q_stricmp(argv[i], "-avx2"))
+		{
+			extern bool UseAVX2 ();
+			Msg( UseAVX2 () ? "avx2 = true\n" : "-avx2: this processor doesn't have AVX2, the option does nothing\n" );
+		}
 		else if (!Q_stricmp(argv[i], "-fast"))
 		{
 			Msg ("fastvis = true\n");
@@ -1022,6 +1028,8 @@ void PrintUsage( int argc, char **argv )
 		"\n"
 		"  -v (or -verbose): Turn on verbose output (also shows more command\n"
 		"  -fast           : Only do first quick pass on vis calculations.\n"
+		"  -avx2           : Use the processor's AVX2 instructions: a little faster, but the\n"
+		"                    processor draws more power (same result).\n"
 		"  -mpi            : Use VMPI to distribute computations.\n"
 		"  -low            : Run as an idle-priority process.\n"
 		"                    env_fog_controller specifies one.\n"

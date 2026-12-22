@@ -22,6 +22,10 @@
 #include "utlsymbol.h"
 #include "tier1/strtools.h"
 #include "KeyValues.h"
+#include "hullpoints.h"
+
+// Old Source compilers: how many points a piece of a prop's hull has at most
+#define HULL_PIECE_POINTS	40
 
 static void SetCurrentModel( studiohdr_t *pStudioHdr );
 static void FreeCurrentModelVertexes();
@@ -191,7 +195,8 @@ bool LoadStudioModel( char const* pModelName, char const* pEntityType, CUtlBuffe
 //-----------------------------------------------------------------------------
 // Computes a convex hull from a studio mesh
 //-----------------------------------------------------------------------------
-static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh )
+// Old Source compilers: in pieces, which the physics library makes much faster (see hullpoints.h)
+static void ComputeConvexHull( mstudiomesh_t* pMesh, CUtlVector<CPhysConvex*> &convexHulls )
 {
 	// Generate a list of all verts in the mesh
 	Vector** ppVerts = (Vector**)stackalloc(pMesh->numvertices * sizeof(Vector*) );
@@ -202,8 +207,40 @@ static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh )
 		ppVerts[i] = vertData->Position(i);
 	}
 
-	// Generate a convex hull from the verts
-	return s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices );
+	CUtlVector<Vector> points;
+	CUtlVector<int> counts;
+	CHullPoints::Pieces( ppVerts, pMesh->numvertices, HULL_PIECE_POINTS, points, counts );
+
+	// Generate the convex pieces from their verts
+	int nStart = convexHulls.Count();
+	for ( int i = 0, first = 0; i < counts.Count(); first += counts[i++] )
+	{
+		Vector *pPiece[HULL_PIECE_POINTS];
+		CUtlVector<Vector*> all;
+		Vector **ppPiece = pPiece;
+		if ( counts[i] > HULL_PIECE_POINTS )	// (a flat mesh, not in pieces)
+		{
+			all.SetCount( counts[i] );
+			ppPiece = all.Base();
+		}
+		for ( int j = 0; j < counts[i]; ++j )
+			ppPiece[j] = &points[first + j];
+		CPhysConvex *pConvex = s_pPhysCollision->ConvexFromVerts( ppPiece, counts[i] );
+		if ( !pConvex && counts.Count() > 1 )
+		{
+			// the library can't make a piece: the whole hull at once then, as before
+			while ( convexHulls.Count() > nStart )
+			{
+				s_pPhysCollision->ConvexFree( convexHulls.Tail() );
+				convexHulls.Remove( convexHulls.Count() - 1 );
+			}
+			for ( int j = 0; j < pMesh->numvertices; ++j )
+				ppVerts[j] = vertData->Position( j );
+			convexHulls.AddToTail( s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices ) );
+			break;
+		}
+		convexHulls.AddToTail( pConvex );
+	}
 }
 
 
@@ -226,7 +263,7 @@ CPhysCollide* ComputeConvexHull( studiohdr_t* pStudioHdr )
 				// NOTE: This won't work unless the model has been compiled
 				// with $staticprop
 				mstudiomesh_t *pStudioMesh = pStudioModel->pMesh( mesh );
-				convexHulls.AddToTail( ComputeConvexHull( pStudioMesh ) );
+				ComputeConvexHull( pStudioMesh, convexHulls );
 			}
 		}
 	}

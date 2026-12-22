@@ -46,7 +46,7 @@ jobs:
             Get-ChildItem $base -Recurse -File | ForEach-Object {
               $rel = $_.FullName.Substring($base.Length + 1)
               $dst = Join-Path sdk $rel
-              if (!(Test-Path $dst) -and $_.Name -ne 'oldsourceformat.h' -and $_.Name -ne 'Directory.Build.targets') { throw "Valve's code has no $rel" }
+              if (!(Test-Path $dst) -and $_.Name -ne 'oldsourceformat.h' -and $_.Name -ne 'sampledirs.h' -and $_.Name -ne 'hullpoints.h' -and $_.Name -ne 'Directory.Build.targets') { throw "Valve's code has no $rel" }
               Copy-Item $_.FullName $dst -Force
               Write-Host "$set`: $rel"
             }
