@@ -19,9 +19,9 @@ jobs:
           Invoke-WebRequest https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip -OutFile C:\steamcmd\s.zip
           Expand-Archive C:\steamcmd\s.zip C:\steamcmd
           C:\steamcmd\steamcmd.exe +quit | Select-Object -Last 3
-          C:\steamcmd\steamcmd.exe +force_install_dir C:\sdkbase +login anonymous +app_update 244310 +quit | Select-Object -Last 5
+          foreach ($i in 1..4) { if (!(Test-Path C:\sdkbase\bin\tier0.dll)) { C:\steamcmd\steamcmd.exe +force_install_dir C:\sdkbase +login anonymous +app_update 244310 validate +quit | Select-Object -Last 6 } }
           Get-ChildItem C:\sdkbase | Format-Table Name
-          Get-ChildItem C:\sdkbase\bin -Filter *.dll | Format-Table Name, Length
+          Get-ChildItem C:\sdkbase\bin -Recurse -Filter *.dll | Format-Table FullName, Length
           Get-CimInstance Win32_Processor | Format-List Name, NumberOfCores, NumberOfLogicalProcessors
       - name: Start the compilers with them
         shell: pwsh
