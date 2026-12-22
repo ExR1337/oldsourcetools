@@ -43,29 +43,8 @@ jobs:
             Write-Host ("TIME {0,-28} {1,8:N2} s   CPU {2,8:N2} s   exit {3}" -f $log, $sw.Elapsed.TotalSeconds, $p.TotalProcessorTime.TotalSeconds, $p.ExitCode)
           }
           $final = '-ldr -final -StaticPropLighting -StaticPropPolys -textureshadows -ao -propbounce -LargeDispSampleRadius'.Split(' ')
-          foreach ($m in @(@('m4', 4), @('b10', 10))) {
-            $n = $m[0]; python $py "C:\t\$n.vmf" $m[1]
-            foreach ($r in 1..2) { foreach ($v in 'old', 'new') {
-              Copy-Item "C:\t\$n.vmf" "C:\t\map.vmf" -Force; Remove-Item C:\t\map.bsp, C:\t\map.prt -ErrorAction SilentlyContinue
-              Run 'vbsp' $v "$n-vbsp-$v-$r" @('-game', 'C:\t\game', 'C:\t\map')
-              Copy-Item C:\t\map.bsp "C:\t\$n-vbsp-$v-$r.bsp" -ErrorAction SilentlyContinue; Copy-Item C:\t\map.prt "C:\t\$n-$v.prt" -ErrorAction SilentlyContinue
-            } }
-            if (!(Test-Path "C:\t\$n-vbsp-old-1.bsp")) { Get-Content "C:\t\$n-vbsp-old-1.txt" -Tail 25; Get-Content "C:\t\$n-vbsp-old-1.err" -Tail 10; exit 1 }
-            Write-Host "vbsp $n old/new:"; python compilers32\realtest\cmpbsp.py "C:\t\$n-vbsp-old-1.bsp" "C:\t\$n-vbsp-new-1.bsp"
-            if ($n -eq 'b10') { continue }
-            foreach ($v in 'old', 'new') {
-              Copy-Item "C:\t\$n-vbsp-old-1.bsp" C:\t\map.bsp -Force; Copy-Item "C:\t\$n-old.prt" C:\t\map.prt -Force
-              Run 'vvis' $v "$n-vvis-$v" @('-game', 'C:\t\game', 'C:\t\map')
-              Copy-Item C:\t\map.bsp "C:\t\$n-vvis-$v.bsp" -Force
-            }
-            Write-Host "vvis $n old/new:"; python compilers32\realtest\cmpbsp.py "C:\t\$n-vvis-old.bsp" "C:\t\$n-vvis-new.bsp"
-            foreach ($t in 1, 2, 4) { foreach ($v in 'old', 'new') {
-              Copy-Item "C:\t\$n-vvis-old.bsp" C:\t\map.bsp -Force
-              Run 'vrad' $v "$n-vrad-$v-$t" ($final + @('-threads', "$t", '-game', 'C:\t\game', 'C:\t\map'))
-              Copy-Item C:\t\map.bsp "C:\t\$n-vrad-$v-$t.bsp" -Force
-            } }
-            foreach ($c in @(@('old-1', 'old-4'), @('new-1', 'new-4'), @('new-1', 'new-2'), @('old-1', 'new-1'))) { Write-Host "vrad $($c[0]) / $($c[1]):"; python compilers32\realtest\cmpbsp.py "C:\t\$n-vrad-$($c[0]).bsp" "C:\t\$n-vrad-$($c[1]).bsp" }
-            Get-Content "C:\t\$n-vrad-new-4.txt" | Select-String -Pattern 'Error|Warning|elapsed|lights' | Select-Object -First 20
-          }
+          python compilers32\realtest\genmap.py C:\t\map.vmf 4
+          Write-Host "== vbsp"; python compilers32\realtest\ts.py C:\t\new\bin\vbsp.exe -game C:\t\game C:\t\map
+          Write-Host "== vvis"; python compilers32\realtest\ts.py C:\t\new\bin\vvis.exe -game C:\t\game C:\t\map
+          Write-Host "== vrad"; python compilers32\realtest\ts.py C:\t\new\bin\vrad.exe @final -game C:\t\game C:\t\map
           exit 0
-# 1797969192
