@@ -46,16 +46,16 @@ jobs:
           python compilers32\realtest\genmap.py C:\t\map.vmf 4
           function T($name, $exe, $log, [string[]]$a) { $sw = [Diagnostics.Stopwatch]::StartNew(); & $exe @a > $log; Write-Host ("TIME {0,-22} {1,8:N2} s" -f $name, $sw.Elapsed.TotalSeconds) }
           $g = @('-game', 'C:\t\game', 'C:\t\map')
-          foreach ($v in 'old', 'new') {
+          foreach ($r in 1..4) { foreach ($v in 'old', 'new') {
             Remove-Item C:\t\map.bsp -ErrorAction SilentlyContinue
-            T "vbsp $v" C:\t\$v\bin\vbsp.exe C:\t\vbsp_$v.txt $g; Copy-Item C:\t\map.bsp C:\t\vbsp_$v.bsp
-          }
-          python compilers32\realtest\cmpbsp.py C:\t\vbsp_old.bsp C:\t\vbsp_new.bsp
-          Get-Content C:\t\vbsp_new.txt | Select-String 'TIMER hull'
+            if ($v -eq 'old' -and $r -gt 2) { continue }
+            T "vbsp $v $r" C:\t\$v\bin\vbsp.exe C:\t\vbsp_$v.txt $g; Copy-Item C:\t\map.bsp C:\t\vbsp_$v$r.bsp; Copy-Item C:\t\map.bsp C:\t\vbsp_$v.bsp
+          } }
+          foreach ($c in @(@('old1', 'old2'), @('new1', 'new2'), @('new1', 'new3'), @('new1', 'new4'), @('old1', 'new1'), @('old2', 'new1'))) { Write-Host "vbsp $($c[0]) / $($c[1])"; python compilers32\realtest\cmpbsp.py "C:\t\vbsp_$($c[0]).bsp" "C:\t\vbsp_$($c[1]).bsp" }
           foreach ($v in 'old', 'new') { Copy-Item C:\t\vbsp_old.bsp C:\t\map.bsp -Force; T "vvis $v" C:\t\$v\bin\vvis.exe C:\t\vvis_$v.txt $g; Copy-Item C:\t\map.bsp C:\t\vis_$v.bsp }
           python compilers32\realtest\cmpbsp.py C:\t\vis_old.bsp C:\t\vis_new.bsp
           foreach ($set in @(@('final', $final), @('proplight', @('-ldr', '-StaticPropLighting')), @('plain', @('-ldr')))) {
-            foreach ($t in 4, 1) { foreach ($v in 'old', 'new') {
+            foreach ($t in 4) { foreach ($v in 'old', 'new') {
               Copy-Item C:\t\vis_old.bsp C:\t\map.bsp -Force
               T "vrad $($set[0]) $v ${t}T" C:\t\$v\bin\vrad.exe C:\t\vrad_$v.txt ($set[1] + @('-threads', "$t") + $g); Copy-Item C:\t\map.bsp "C:\t\r_$($set[0])_${v}_$t.bsp"
             }
