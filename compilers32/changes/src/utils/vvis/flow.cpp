@@ -13,11 +13,13 @@
 #define FLOW_NOINLINE __declspec( noinline )
 #define FLOW_INLINE __forceinline
 #define FLOW_AVX2
+#define FLOW_ALIGN32 __declspec( align( 32 ) )
 #else
 #include <cpuid.h>
 #define FLOW_NOINLINE __attribute__( ( noinline ) )
 #define FLOW_INLINE inline __attribute__( ( always_inline ) )
 #define FLOW_AVX2 __attribute__( ( target( "avx2" ) ) )
+#define FLOW_ALIGN32 __attribute__( ( aligned( 32 ) ) )
 #endif
 
 int g_TraceClusterStart = -1;
@@ -407,7 +409,7 @@ struct soawinding_t
 	__m128	x[MAX_SOA_POINTS/4], y[MAX_SOA_POINTS/4], z[MAX_SOA_POINTS/4];
 };
 
-static inline void LoadWinding (const winding_t *w, soawinding_t *s)
+static FLOW_NOINLINE void LoadWinding (const winding_t *w, soawinding_t *s)
 {
 	int n = w->numpoints;
 	if (n > MAX_SOA_POINTS || n < 1)
@@ -417,37 +419,30 @@ static inline void LoadWinding (const winding_t *w, soawinding_t *s)
 	}
 	s->numpoints = n;
 	s->numvecs = (n + 3) >> 2;
-	float *x = (float *)s->x, *y = (float *)s->y, *z = (float *)s->z;
 	const float *p = &w->points[0].x;
-	int i = 0;
-	for ( ; i + 4 < n ; i += 4, p += 12)
-	{	// (reads one float past the 4 points: the 5th is there)
-		__m128 a = _mm_loadu_ps (p), b = _mm_loadu_ps (p + 3), c = _mm_loadu_ps (p + 6), d = _mm_loadu_ps (p + 9);
-		_MM_TRANSPOSE4_PS (a, b, c, d);
-		_mm_storeu_ps (x + i, a);
-		_mm_storeu_ps (y + i, b);
-		_mm_storeu_ps (z + i, c);
-	}
-	for ( ; i < n ; i++, p += 3)
+	int v = 0;
+	for ( ; n >= 4 ; n -= 4, p += 12, v++)
 	{
-		x[i] = p[0];
-		y[i] = p[1];
-		z[i] = p[2];
+		__m128 a = _mm_loadu_ps (p), b = _mm_loadu_ps (p + 4), c = _mm_loadu_ps (p + 8);	// x0 y0 z0 x1, y1 z1 x2 y2, z2 x3 y3 z3
+		__m128 e = _mm_shuffle_ps (b, c, _MM_SHUFFLE (2, 1, 3, 2));		// x2 y2 x3 y3
+		__m128 f = _mm_shuffle_ps (a, b, _MM_SHUFFLE (1, 0, 2, 1));		// y0 z0 y1 z1
+		s->x[v] = _mm_shuffle_ps (a, e, _MM_SHUFFLE (2, 0, 3, 0));
+		s->y[v] = _mm_shuffle_ps (f, e, _MM_SHUFFLE (3, 1, 2, 0));
+		s->z[v] = _mm_shuffle_ps (f, c, _MM_SHUFFLE (3, 0, 3, 1));
 	}
-	for ( ; i & 3 ; i++)
-	{
-		x[i] = x[i-1];
-		y[i] = y[i-1];
-		z[i] = z[i-1];
+	if (n)
+	{	// (the places after the last point repeat it)
+		const float *q = n > 1 ? p + 3 : p, *r = n > 2 ? p + 6 : q;
+		__m128 c = _mm_load_ss (r), d = _mm_load_ss (r + 1), e = _mm_load_ss (r + 2);
+		s->x[v] = _mm_movelh_ps (_mm_unpacklo_ps (_mm_load_ss (p), _mm_load_ss (q)), _mm_unpacklo_ps (c, c));
+		s->y[v] = _mm_movelh_ps (_mm_unpacklo_ps (_mm_load_ss (p + 1), _mm_load_ss (q + 1)), _mm_unpacklo_ps (d, d));
+		s->z[v] = _mm_movelh_ps (_mm_unpacklo_ps (_mm_load_ss (p + 2), _mm_load_ss (q + 2)), _mm_unpacklo_ps (e, e));
 	}
 }
 
 // dot > ON_VIS_EPSILON and dot < -ON_VIS_EPSILON compare a float with the double 0.01; the float
 // next to it is a little smaller, so the same comparison with that float gives the same answer
 static const float s_visEps = 0.01f;
-
-// 4 of these from place 3-n on: only number n is set
-static const int s_ownPoint[7] = { 0, 0, 0, -1, 0, 0, 0 };
 
 // a winding of the stack with these points
 static winding_t *StoreWinding (const soawinding_t *s, pstack_t *stack)
@@ -576,23 +571,74 @@ struct sepcache_t
 {
 	int			count;		// -1: not begun, -2: more than fit (ClipToSeperators is used)
 	int			nextEdge;	// the edges of source before this one are done
+	float		slack;		// how far a distance of these points in floats can be off
 	soawinding_t	source, pass;
 	plane_t		planes[MAX_CACHED_SEPERATORS];
 };
 
+// How ClipToSeperators works, compiled for a 32-bit processor (as Valve's vvis is): the normals,
+// the planes' distances and the chopping in floats, but the length of a normal and which side of
+// the plane a point is on in doubles. The same is done here. For the sides, floats are enough
+// unless the distance is about ON_VIS_EPSILON: only then it is worked out in doubles.
+struct FLOW_ALIGN32 sepnormals_t
+{
+	float	x[8], y[8], z[8], dist[8];
+};
+
+static const double s_visEpsDouble = ON_VIS_EPSILON;
+
+// Which of the 4 planes from first on have the point in front and which behind (a bit for each)
+static FLOW_NOINLINE int ExactSides (const sepnormals_t *n, int first, float x, float y, float z)
+{
+	int sides = 0;
+	const __m128d px = _mm_cvtps_pd (_mm_set1_ps (x)), py = _mm_cvtps_pd (_mm_set1_ps (y)), pz = _mm_cvtps_pd (_mm_set1_ps (z));
+	const __m128d eps = _mm_set1_pd (s_visEpsDouble), neps = _mm_set1_pd (-s_visEpsDouble);
+	for (int i=0 ; i<4 ; i+=2)
+	{
+#define FLOW_TWO( p ) _mm_cvtps_pd (_mm_castsi128_ps (_mm_loadl_epi64 ((const __m128i *)&(p)[first + i])))
+		__m128d d = _mm_add_pd (_mm_add_pd (_mm_mul_pd (px, FLOW_TWO (n->x)), _mm_mul_pd (py, FLOW_TWO (n->y))), _mm_mul_pd (pz, FLOW_TWO (n->z)));
+		d = _mm_sub_pd (d, FLOW_TWO (n->dist));
+#undef FLOW_TWO
+		sides |= _mm_movemask_pd (_mm_cmpgt_pd (d, eps)) << i;
+		sides |= _mm_movemask_pd (_mm_cmplt_pd (d, neps)) << (i + 4);
+	}
+	return sides;
+}
+
+// keeps the planes whose bit is set, in order; false: they don't fit
+static FLOW_INLINE bool KeepPlanes (sepcache_t *cache, const float *rows, int which)
+{
+	int count = cache->count;
+	for ( ; which ; which >>= 1, rows += 4)
+	{
+		if (!(which & 1))
+			continue;
+		if (count == MAX_CACHED_SEPERATORS)
+		{
+			cache->count = -2;
+			return false;
+		}
+		_mm_storeu_ps (&cache->planes[count++].normal.x, _mm_load_ps (rows));
+	}
+	cache->count = count;
+	return true;
+}
+
 // ClipToSeperators' loop for one edge of source, with all points of pass at once and the chop
-// replaced by keeping the plane: the same operations on the same floats, in the same order.
-static void MakeEdgeSeperators (sepcache_t *cache, bool flipclip)
+// replaced by keeping the plane: the same operations on the same numbers, in the same order.
+static FLOW_NOINLINE void MakeEdgeSeperators (sepcache_t *cache, bool flipclip)
 {
 	const soawinding_t &src = cache->source, &pas = cache->pass;
 	const float *sx = (const float *)src.x, *sy = (const float *)src.y, *sz = (const float *)src.z;
 	const float *px = (const float *)pas.x, *py = (const float *)pas.y, *pz = (const float *)pas.z;
-	const __m128 zero = _mm_setzero_ps (), sign = _mm_castsi128_ps (_mm_set1_epi32 ((int)0x80000000));
+	const __m128 zero = _mm_setzero_ps ();
 	const __m128 eps = _mm_set1_ps (s_visEps), neps = _mm_set1_ps (-s_visEps);
+	const __m128 slack = _mm_load1_ps (&cache->slack);
 	int i = cache->nextEdge++;
-	int l = (i+1)%src.numpoints;
-	__m128 v1x = _mm_set1_ps (sx[l] - sx[i]), v1y = _mm_set1_ps (sy[l] - sy[i]), v1z = _mm_set1_ps (sz[l] - sz[i]);
-	__m128 ox = _mm_set1_ps (sx[i]), oy = _mm_set1_ps (sy[i]), oz = _mm_set1_ps (sz[i]);
+	int l = i + 1 == src.numpoints ? 0 : i + 1;
+	__m128 ox = _mm_load1_ps (&sx[i]), oy = _mm_load1_ps (&sy[i]), oz = _mm_load1_ps (&sz[i]);
+	__m128 v1x = _mm_sub_ps (_mm_load1_ps (&sx[l]), ox), v1y = _mm_sub_ps (_mm_load1_ps (&sy[l]), oy), v1z = _mm_sub_ps (_mm_load1_ps (&sz[l]), oz);
+	sepnormals_t n;
 
 	for (int v=0 ; v<pas.numvecs ; v++)
 	{
@@ -601,179 +647,263 @@ static void MakeEdgeSeperators (sepcache_t *cache, bool flipclip)
 		__m128 ny = _mm_sub_ps (_mm_mul_ps (v1z, v2x), _mm_mul_ps (v1x, v2z));
 		__m128 nz = _mm_sub_ps (_mm_mul_ps (v1x, v2y), _mm_mul_ps (v1y, v2x));
 
-		// if points don't make a valid plane, skip it (length < 0.01, see s_visEps)
-		__m128 length = _mm_add_ps (_mm_add_ps (_mm_mul_ps (nx, nx), _mm_mul_ps (ny, ny)), _mm_mul_ps (nz, nz));
-		__m128 valid = _mm_cmpgt_ps (length, eps);
-		if (!_mm_movemask_ps (valid))
-			continue;
-		length = _mm_div_ps (_mm_set1_ps (1.0f), _mm_sqrt_ps (length));
+		// if points don't make a valid plane, skip it
+		__m128 length;
+		int valid = v == pas.numvecs - 1 ? (1 << (pas.numpoints - v*4)) - 1 : 15;
+		{
+			__m128d ax = _mm_cvtps_pd (nx), ay = _mm_cvtps_pd (ny), az = _mm_cvtps_pd (nz);
+			__m128d a = _mm_add_pd (_mm_add_pd (_mm_mul_pd (ax, ax), _mm_mul_pd (ay, ay)), _mm_mul_pd (az, az));
+			ax = _mm_cvtps_pd (_mm_movehl_ps (nx, nx));
+			ay = _mm_cvtps_pd (_mm_movehl_ps (ny, ny));
+			az = _mm_cvtps_pd (_mm_movehl_ps (nz, nz));
+			__m128d b = _mm_add_pd (_mm_add_pd (_mm_mul_pd (ax, ax), _mm_mul_pd (ay, ay)), _mm_mul_pd (az, az));
+			__m128d small = _mm_set1_pd (s_visEpsDouble), one = _mm_set1_pd (1.0);
+			valid &= ~(_mm_movemask_pd (_mm_cmplt_pd (a, small)) | _mm_movemask_pd (_mm_cmplt_pd (b, small)) << 2);
+			if (!valid)
+				continue;
+			length = _mm_movelh_ps (_mm_cvtpd_ps (_mm_div_pd (one, _mm_sqrt_pd (a))), _mm_cvtpd_ps (_mm_div_pd (one, _mm_sqrt_pd (b))));
+		}
 		nx = _mm_mul_ps (nx, length);
 		ny = _mm_mul_ps (ny, length);
 		nz = _mm_mul_ps (nz, length);
 		__m128 dist = _mm_add_ps (_mm_add_ps (_mm_mul_ps (pas.x[v], nx), _mm_mul_ps (pas.y[v], ny)), _mm_mul_ps (pas.z[v], nz));
+		_mm_store_ps (n.x, nx);
+		_mm_store_ps (n.y, ny);
+		_mm_store_ps (n.z, nz);
+		_mm_store_ps (n.dist, dist);
+
+#define FLOW_SIDES( X, Y, Z, k, gt, lt ) \
+		{ \
+			__m128 d = _mm_add_ps (_mm_add_ps (_mm_mul_ps (_mm_load1_ps (&X[k]), nx), _mm_mul_ps (_mm_load1_ps (&Y[k]), ny)), _mm_mul_ps (_mm_load1_ps (&Z[k]), nz)); \
+			d = _mm_sub_ps (d, dist); \
+			gt = _mm_movemask_ps (_mm_cmpgt_ps (d, eps)); \
+			lt = _mm_movemask_ps (_mm_cmplt_ps (d, neps)); \
+			d = _mm_max_ps (d, _mm_sub_ps (zero, d)); \
+			d = _mm_sub_ps (d, eps); \
+			d = _mm_max_ps (d, _mm_sub_ps (zero, d)); \
+			if (_mm_movemask_ps (_mm_cmple_ps (d, slack)) & valid) \
+			{ \
+				lt = ExactSides (&n, 0, X[k], Y[k], Z[k]); \
+				gt = lt & 15; \
+				lt >>= 4; \
+			} \
+		}
 
 		// which side of the plane has the source portal: its first point that isn't on it tells
-		__m128 told = zero, flip = zero;
+		int told = 0, flip = 0;
 		for (int k=0 ; k<src.numpoints ; k++)
 		{
 			if (k == i || k == l)
 				continue;
-			__m128 d = _mm_add_ps (_mm_add_ps (_mm_mul_ps (_mm_set1_ps (sx[k]), nx), _mm_mul_ps (_mm_set1_ps (sy[k]), ny)), _mm_mul_ps (_mm_set1_ps (sz[k]), nz));
-			d = _mm_sub_ps (d, dist);
-			__m128 gt = _mm_cmpgt_ps (d, eps), lt = _mm_cmplt_ps (d, neps);
-			flip = _mm_or_ps (flip, _mm_andnot_ps (told, gt));
-			told = _mm_or_ps (told, _mm_or_ps (gt, lt));
+			int gt, lt;
+			FLOW_SIDES (sx, sy, sz, k, gt, lt);
+			flip |= gt & ~told;
+			told |= gt | lt;
+			if (!(valid & ~told))
+				break;
 		}
-		valid = _mm_and_ps (valid, told);		// else planar with source portal
-		if (!_mm_movemask_ps (valid))
+		valid &= told;		// else planar with source portal
+		if (!valid)
 			continue;
 
-		// flip the normal if the source portal is backwards
-		nx = _mm_or_ps (_mm_and_ps (flip, _mm_sub_ps (zero, nx)), _mm_andnot_ps (flip, nx));
-		ny = _mm_or_ps (_mm_and_ps (flip, _mm_sub_ps (zero, ny)), _mm_andnot_ps (flip, ny));
-		nz = _mm_or_ps (_mm_and_ps (flip, _mm_sub_ps (zero, nz)), _mm_andnot_ps (flip, nz));
-		dist = _mm_xor_ps (dist, _mm_and_ps (flip, sign));
+		// flip the plane if the source portal is backwards
+		if (flip)
+		{
+			__m128i bits = _mm_set_epi32 (8, 4, 2, 1);
+			__m128 f = _mm_castsi128_ps (_mm_cmpeq_epi32 (_mm_and_si128 (_mm_set1_epi32 (flip), bits), bits));
+			nx = _mm_or_ps (_mm_and_ps (f, _mm_sub_ps (zero, nx)), _mm_andnot_ps (f, nx));
+			ny = _mm_or_ps (_mm_and_ps (f, _mm_sub_ps (zero, ny)), _mm_andnot_ps (f, ny));
+			nz = _mm_or_ps (_mm_and_ps (f, _mm_sub_ps (zero, nz)), _mm_andnot_ps (f, nz));
+			dist = _mm_xor_ps (dist, _mm_and_ps (f, _mm_castsi128_ps (_mm_set1_epi32 ((int)0x80000000))));
+			_mm_store_ps (n.x, nx);
+			_mm_store_ps (n.y, ny);
+			_mm_store_ps (n.z, nz);
+			_mm_store_ps (n.dist, dist);
+		}
 
 		// all of the other pass portal points must be on the positive side, not all on the plane
-		__m128 front = zero, back = zero;
+		int front = 0;
 		for (int k=0 ; k<pas.numpoints ; k++)
 		{
-			__m128 d = _mm_add_ps (_mm_add_ps (_mm_mul_ps (_mm_set1_ps (px[k]), nx), _mm_mul_ps (_mm_set1_ps (py[k]), ny)), _mm_mul_ps (_mm_set1_ps (pz[k]), nz));
-			d = _mm_sub_ps (d, dist);
-			__m128 gt = _mm_cmpgt_ps (d, eps), lt = _mm_cmplt_ps (d, neps);
-			if ((k >> 2) == v)
-			{	// (its own point doesn't count)
-				__m128 o = _mm_castsi128_ps (_mm_loadu_si128 ((const __m128i *)&s_ownPoint[3 - (k & 3)]));
-				gt = _mm_andnot_ps (o, gt);
-				lt = _mm_andnot_ps (o, lt);
-			}
-			front = _mm_or_ps (front, gt);
-			back = _mm_or_ps (back, lt);
+			int gt, lt;
+			FLOW_SIDES (px, py, pz, k, gt, lt);
+			int others = (k >> 2) == v ? ~(1 << (k & 3)) : ~0;	// (its own point doesn't count)
+			front |= gt & others;
+			valid &= ~(lt & others);
+			if (!valid)
+				break;
 		}
-		valid = _mm_and_ps (valid, _mm_andnot_ps (back, front));
-		int which = _mm_movemask_ps (valid);
-		if (v == pas.numvecs - 1 && (pas.numpoints & 3))
-			which &= (1 << (pas.numpoints & 3)) - 1;
-		if (!which)
+#undef FLOW_SIDES
+		valid &= front;
+		if (!valid)
 			continue;
 
-		// flip the normal if we want the back side
 		if (flipclip)
 		{
 			nx = _mm_sub_ps (zero, nx);
 			ny = _mm_sub_ps (zero, ny);
 			nz = _mm_sub_ps (zero, nz);
-			dist = _mm_xor_ps (dist, sign);
+			dist = _mm_xor_ps (dist, _mm_castsi128_ps (_mm_set1_epi32 ((int)0x80000000)));
 		}
 		_MM_TRANSPOSE4_PS (nx, ny, nz, dist);
-		__m128 rows[4] = { nx, ny, nz, dist };
-		for (int k=0 ; k<4 ; k++)
-		{
-			if (!(which & (1 << k)))
-				continue;
-			if (cache->count == MAX_CACHED_SEPERATORS)
-			{
-				cache->count = -2;
-				return;
-			}
-			_mm_storeu_ps (&cache->planes[cache->count++].normal.x, rows[k]);
-		}
+		float *rows = (float *)&n;
+		_mm_store_ps (rows, nx);
+		_mm_store_ps (rows + 4, ny);
+		_mm_store_ps (rows + 8, nz);
+		_mm_store_ps (rows + 12, dist);
+		if (!KeepPlanes (cache, rows, valid))
+			return;
 	}
 }
 
-// MakeEdgeSeperators for two edges of source at once (AVX2), when pass has at most 4 points
-static FLOW_NOINLINE FLOW_AVX2 void MakeTwoEdgesSeperators (sepcache_t *cache, bool flipclip)
+// ExactSides for 8 planes (AVX2)
+static FLOW_NOINLINE FLOW_AVX2 int ExactSides8 (const sepnormals_t *n, const float *x, const float *y, const float *z)
+{
+	int sides = 0;
+	const __m256d px = _mm256_cvtps_pd (_mm_broadcast_ss (x)), py = _mm256_cvtps_pd (_mm_broadcast_ss (y)), pz = _mm256_cvtps_pd (_mm_broadcast_ss (z));
+	const __m256d eps = _mm256_broadcast_sd (&s_visEpsDouble), neps = _mm256_sub_pd (_mm256_setzero_pd (), eps);
+	for (int i=0 ; i<8 ; i+=4)
+	{
+#define FLOW_FOUR( p ) _mm256_cvtps_pd (_mm256_castps256_ps128 (_mm256_broadcast_ps ((const __m128 *)&(p)[i])))
+		__m256d d = _mm256_add_pd (_mm256_add_pd (_mm256_mul_pd (px, FLOW_FOUR (n->x)), _mm256_mul_pd (py, FLOW_FOUR (n->y))), _mm256_mul_pd (pz, FLOW_FOUR (n->z)));
+		d = _mm256_sub_pd (d, FLOW_FOUR (n->dist));
+#undef FLOW_FOUR
+		sides |= _mm256_movemask_pd (_mm256_cmp_pd (d, eps, _CMP_GT_OQ)) << i;
+		sides |= _mm256_movemask_pd (_mm256_cmp_pd (d, neps, _CMP_LT_OQ)) << (i + 8);
+	}
+	_mm256_zeroupper ();
+	return sides;
+}
+
+// The planes MakeEdgeSeperators would make for two edges of source, both at once (AVX2), when
+// pass has at most 4 points: they go to n (4 floats each), the return value tells which are
+// separating planes. Only 256-bit operations are used: mixed with others, which the compiler
+// encodes the old way in a 32-bit program, the processor waits at every change between them.
+static FLOW_NOINLINE FLOW_AVX2 int TwoEdgesPlanes (const sepcache_t *cache, int i, bool flipclip, sepnormals_t *n)
 {
 	const soawinding_t &src = cache->source, &pas = cache->pass;
 	const float *sx = (const float *)src.x, *sy = (const float *)src.y, *sz = (const float *)src.z;
 	const float *px = (const float *)pas.x, *py = (const float *)pas.y, *pz = (const float *)pas.z;
-	const __m256 zero = _mm256_setzero_ps (), sign = _mm256_castsi256_ps (_mm256_set1_epi32 ((int)0x80000000));
-	const __m256 eps = _mm256_set1_ps (s_visEps), neps = _mm256_set1_ps (-s_visEps);
-	int i = cache->nextEdge;
-	cache->nextEdge += 2;
+	const __m256 zero = _mm256_setzero_ps ();
+	const __m256 eps = _mm256_broadcast_ss (&s_visEps), slack = _mm256_broadcast_ss (&cache->slack);
 	int l = i + 1, l2 = i + 2 == src.numpoints ? 0 : i + 2;
-#define FLOW_PAIR( a, b ) _mm256_insertf128_ps (_mm256_castps128_ps256 (_mm_set1_ps (a)), _mm_set1_ps (b), 1)
-	__m256 v1x = FLOW_PAIR (sx[l] - sx[i], sx[l2] - sx[l]), v1y = FLOW_PAIR (sy[l] - sy[i], sy[l2] - sy[l]), v1z = FLOW_PAIR (sz[l] - sz[i], sz[l2] - sz[l]);
-	__m256 ox = FLOW_PAIR (sx[i], sx[l]), oy = FLOW_PAIR (sy[i], sy[l]), oz = FLOW_PAIR (sz[i], sz[l]);
+#define FLOW_PAIR( p, a, b ) _mm256_insertf128_ps (_mm256_castps128_ps256 (_mm_broadcast_ss (&p[a])), _mm_broadcast_ss (&p[b]), 1)
+	__m256 ox = FLOW_PAIR (sx, i, l), oy = FLOW_PAIR (sy, i, l), oz = FLOW_PAIR (sz, i, l);
+	__m256 v1x = _mm256_sub_ps (FLOW_PAIR (sx, l, l2), ox), v1y = _mm256_sub_ps (FLOW_PAIR (sy, l, l2), oy), v1z = _mm256_sub_ps (FLOW_PAIR (sz, l, l2), oz);
 #undef FLOW_PAIR
-	__m256 qx = _mm256_broadcast_ps (&pas.x[0]), qy = _mm256_broadcast_ps (&pas.y[0]), qz = _mm256_broadcast_ps (&pas.z[0]);
-	__m256 v2x = _mm256_sub_ps (qx, ox), v2y = _mm256_sub_ps (qy, oy), v2z = _mm256_sub_ps (qz, oz);
+	__m256 v2x = _mm256_sub_ps (_mm256_broadcast_ps (&pas.x[0]), ox), v2y = _mm256_sub_ps (_mm256_broadcast_ps (&pas.y[0]), oy), v2z = _mm256_sub_ps (_mm256_broadcast_ps (&pas.z[0]), oz);
 	__m256 nx = _mm256_sub_ps (_mm256_mul_ps (v1y, v2z), _mm256_mul_ps (v1z, v2y));
 	__m256 ny = _mm256_sub_ps (_mm256_mul_ps (v1z, v2x), _mm256_mul_ps (v1x, v2z));
 	__m256 nz = _mm256_sub_ps (_mm256_mul_ps (v1x, v2y), _mm256_mul_ps (v1y, v2x));
-	__m256 length = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (nx, nx), _mm256_mul_ps (ny, ny)), _mm256_mul_ps (nz, nz));
-	__m256 valid = _mm256_cmp_ps (length, eps, _CMP_GT_OS);
-	length = _mm256_div_ps (_mm256_set1_ps (1.0f), _mm256_sqrt_ps (length));
+
+	int valid = (1 << pas.numpoints) - 1;
+	valid |= valid << 4;
+	__m256 length;
+	{
+		__m256d ax = _mm256_cvtps_pd (_mm256_castps256_ps128 (nx)), ay = _mm256_cvtps_pd (_mm256_castps256_ps128 (ny)), az = _mm256_cvtps_pd (_mm256_castps256_ps128 (nz));
+		__m256d a = _mm256_add_pd (_mm256_add_pd (_mm256_mul_pd (ax, ax), _mm256_mul_pd (ay, ay)), _mm256_mul_pd (az, az));
+		ax = _mm256_cvtps_pd (_mm256_extractf128_ps (nx, 1));
+		ay = _mm256_cvtps_pd (_mm256_extractf128_ps (ny, 1));
+		az = _mm256_cvtps_pd (_mm256_extractf128_ps (nz, 1));
+		__m256d b = _mm256_add_pd (_mm256_add_pd (_mm256_mul_pd (ax, ax), _mm256_mul_pd (ay, ay)), _mm256_mul_pd (az, az));
+		__m256d small = _mm256_broadcast_sd (&s_visEpsDouble), one = _mm256_set1_pd (1.0);
+		valid &= ~(_mm256_movemask_pd (_mm256_cmp_pd (a, small, _CMP_LT_OQ)) | _mm256_movemask_pd (_mm256_cmp_pd (b, small, _CMP_LT_OQ)) << 4);
+		length = _mm256_insertf128_ps (_mm256_castps128_ps256 (_mm256_cvtpd_ps (_mm256_div_pd (one, _mm256_sqrt_pd (a)))), _mm256_cvtpd_ps (_mm256_div_pd (one, _mm256_sqrt_pd (b))), 1);
+	}
 	nx = _mm256_mul_ps (nx, length);
 	ny = _mm256_mul_ps (ny, length);
 	nz = _mm256_mul_ps (nz, length);
-	__m256 dist = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (qx, nx), _mm256_mul_ps (qy, ny)), _mm256_mul_ps (qz, nz));
+	__m256 dist = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (_mm256_broadcast_ps (&pas.x[0]), nx), _mm256_mul_ps (_mm256_broadcast_ps (&pas.y[0]), ny)), _mm256_mul_ps (_mm256_broadcast_ps (&pas.z[0]), nz));
+	_mm256_store_ps (n->x, nx);
+	_mm256_store_ps (n->y, ny);
+	_mm256_store_ps (n->z, nz);
+	_mm256_store_ps (n->dist, dist);
 
-	__m256 told = zero, flip = zero;
+#define FLOW_SIDES( X, Y, Z, k, gt, lt ) \
+	{ \
+		__m256 d = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (_mm256_broadcast_ss (&X[k]), nx), _mm256_mul_ps (_mm256_broadcast_ss (&Y[k]), ny)), _mm256_mul_ps (_mm256_broadcast_ss (&Z[k]), nz)); \
+		d = _mm256_sub_ps (d, dist); \
+		__m256 m = _mm256_sub_ps (zero, d); \
+		gt = _mm256_movemask_ps (_mm256_cmp_ps (d, eps, _CMP_GT_OQ)); \
+		lt = _mm256_movemask_ps (_mm256_cmp_ps (m, eps, _CMP_GT_OQ)); \
+		d = _mm256_sub_ps (_mm256_max_ps (d, m), eps); \
+		d = _mm256_max_ps (d, _mm256_sub_ps (zero, d)); \
+		if (_mm256_movemask_ps (_mm256_cmp_ps (d, slack, _CMP_LE_OQ)) & valid) \
+		{ \
+			lt = ExactSides8 (n, &X[k], &Y[k], &Z[k]); \
+			gt = lt & 255; \
+			lt >>= 8; \
+		} \
+	}
+
+	int told = 0, flip = 0;
 	for (int k=0 ; k<src.numpoints ; k++)
 	{
-		__m256 d = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (_mm256_broadcast_ss (&sx[k]), nx), _mm256_mul_ps (_mm256_broadcast_ss (&sy[k]), ny)), _mm256_mul_ps (_mm256_broadcast_ss (&sz[k]), nz));
-		d = _mm256_sub_ps (d, dist);
-		__m256 gt = _mm256_cmp_ps (d, eps, _CMP_GT_OS), lt = _mm256_cmp_ps (d, neps, _CMP_LT_OS);
-		if (k == i || k == l || k == l2)
-		{	// (a point of an edge doesn't count for that edge)
-			__m256 use = _mm256_castsi256_ps (_mm256_setr_epi32 (k == l2 ? -1 : 0, k == l2 ? -1 : 0, k == l2 ? -1 : 0, k == l2 ? -1 : 0, k == i ? -1 : 0, k == i ? -1 : 0, k == i ? -1 : 0, k == i ? -1 : 0));
-			gt = _mm256_and_ps (gt, use);
-			lt = _mm256_and_ps (lt, use);
-		}
-		flip = _mm256_or_ps (flip, _mm256_andnot_ps (told, gt));
-		told = _mm256_or_ps (told, _mm256_or_ps (gt, lt));
+		// (a point of an edge doesn't count for that edge)
+		int use = (k == i || k == l ? 0 : 15) | (k == l || k == l2 ? 0 : 240);
+		if (!use)
+			continue;
+		int gt, lt;
+		FLOW_SIDES (sx, sy, sz, k, gt, lt);
+		flip |= gt & use & ~told;
+		told |= (gt | lt) & use;
 	}
-	valid = _mm256_and_ps (valid, told);		// else planar with source portal
-
-	nx = _mm256_blendv_ps (nx, _mm256_sub_ps (zero, nx), flip);
-	ny = _mm256_blendv_ps (ny, _mm256_sub_ps (zero, ny), flip);
-	nz = _mm256_blendv_ps (nz, _mm256_sub_ps (zero, nz), flip);
-	dist = _mm256_xor_ps (dist, _mm256_and_ps (flip, sign));
-
-	__m256 front = zero, back = zero;
-	__m256i own = _mm256_setr_epi32 (-1, 0, 0, 0, -1, 0, 0, 0);
-	for (int k=0 ; k<pas.numpoints ; k++)
+	valid &= told;		// else planar with source portal
+	if (valid)
 	{
-		__m256 d = _mm256_add_ps (_mm256_add_ps (_mm256_mul_ps (_mm256_broadcast_ss (&px[k]), nx), _mm256_mul_ps (_mm256_broadcast_ss (&py[k]), ny)), _mm256_mul_ps (_mm256_broadcast_ss (&pz[k]), nz));
-		d = _mm256_sub_ps (d, dist);
-		__m256 gt = _mm256_cmp_ps (d, eps, _CMP_GT_OS), lt = _mm256_cmp_ps (d, neps, _CMP_LT_OS);
-		__m256 o = _mm256_castsi256_ps (own);	// (its own point doesn't count)
-		front = _mm256_or_ps (front, _mm256_andnot_ps (o, gt));
-		back = _mm256_or_ps (back, _mm256_andnot_ps (o, lt));
-		own = _mm256_slli_si256 (own, 4);
-	}
-	valid = _mm256_and_ps (valid, _mm256_andnot_ps (back, front));
-	int mask = (1 << pas.numpoints) - 1;
-	int which = _mm256_movemask_ps (valid) & (mask | mask << 4);
-	if (which)
-	{
-		if (flipclip)
+		const __m256 sign = _mm256_castsi256_ps (_mm256_set1_epi32 ((int)0x80000000));
+		__m256i bits = _mm256_setr_epi32 (1, 2, 4, 8, 16, 32, 64, 128);
+		__m256 f = _mm256_castsi256_ps (_mm256_cmpeq_epi32 (_mm256_and_si256 (_mm256_set1_epi32 (flip), bits), bits));
+		nx = _mm256_blendv_ps (nx, _mm256_sub_ps (zero, nx), f);
+		ny = _mm256_blendv_ps (ny, _mm256_sub_ps (zero, ny), f);
+		nz = _mm256_blendv_ps (nz, _mm256_sub_ps (zero, nz), f);
+		dist = _mm256_xor_ps (dist, _mm256_and_ps (f, sign));
+		_mm256_store_ps (n->x, nx);
+		_mm256_store_ps (n->y, ny);
+		_mm256_store_ps (n->z, nz);
+		_mm256_store_ps (n->dist, dist);
+
+		int front = 0;
+		for (int k=0 ; k<pas.numpoints ; k++)
 		{
-			nx = _mm256_sub_ps (zero, nx);
-			ny = _mm256_sub_ps (zero, ny);
-			nz = _mm256_sub_ps (zero, nz);
-			dist = _mm256_xor_ps (dist, sign);
+			int gt, lt;
+			FLOW_SIDES (px, py, pz, k, gt, lt);
+			int others = ~(17 << k);	// (its own point doesn't count)
+			front |= gt & others;
+			valid &= ~(lt & others);
 		}
-		__m256 a = _mm256_unpacklo_ps (nx, ny), b = _mm256_unpackhi_ps (nx, ny), c = _mm256_unpacklo_ps (nz, dist), e = _mm256_unpackhi_ps (nz, dist);
-		__m256 r0 = _mm256_shuffle_ps (a, c, 0x44), r1 = _mm256_shuffle_ps (a, c, 0xEE), r2 = _mm256_shuffle_ps (b, e, 0x44), r3 = _mm256_shuffle_ps (b, e, 0xEE);
-		__m128 rows[8] = { _mm256_castps256_ps128 (r0), _mm256_castps256_ps128 (r1), _mm256_castps256_ps128 (r2), _mm256_castps256_ps128 (r3),
-			_mm256_extractf128_ps (r0, 1), _mm256_extractf128_ps (r1, 1), _mm256_extractf128_ps (r2, 1), _mm256_extractf128_ps (r3, 1) };
-		int count = cache->count;
-		for (int k=0 ; k<8 ; k++)
+		valid &= front;
+		if (valid)
 		{
-			if (!(which & (1 << k)))
-				continue;
-			if (count == MAX_CACHED_SEPERATORS)
+			if (flipclip)
 			{
-				count = -2;
-				break;
+				nx = _mm256_sub_ps (zero, nx);
+				ny = _mm256_sub_ps (zero, ny);
+				nz = _mm256_sub_ps (zero, nz);
+				dist = _mm256_xor_ps (dist, sign);
 			}
-			_mm_storeu_ps (&cache->planes[count++].normal.x, rows[k]);
+			__m256 a = _mm256_unpacklo_ps (nx, ny), b = _mm256_unpackhi_ps (nx, ny), c = _mm256_unpacklo_ps (nz, dist), e = _mm256_unpackhi_ps (nz, dist);
+			__m256 r0 = _mm256_shuffle_ps (a, c, 0x44), r1 = _mm256_shuffle_ps (a, c, 0xEE), r2 = _mm256_shuffle_ps (b, e, 0x44), r3 = _mm256_shuffle_ps (b, e, 0xEE);
+			float *rows = (float *)n;
+			_mm256_store_ps (rows, _mm256_permute2f128_ps (r0, r1, 0x20));
+			_mm256_store_ps (rows + 8, _mm256_permute2f128_ps (r2, r3, 0x20));
+			_mm256_store_ps (rows + 16, _mm256_permute2f128_ps (r0, r1, 0x31));
+			_mm256_store_ps (rows + 24, _mm256_permute2f128_ps (r2, r3, 0x31));
 		}
-		cache->count = count;
 	}
+#undef FLOW_SIDES
 	_mm256_zeroupper ();
+	return valid;
+}
+
+static FLOW_NOINLINE void MakeTwoEdgesSeperators (sepcache_t *cache, bool flipclip)
+{
+	sepnormals_t n;
+	int i = cache->nextEdge;
+	cache->nextEdge += 2;
+	int which = TwoEdgesPlanes (cache, i, flipclip, &n);
+	if (which)
+		KeepPlanes (cache, (const float *)&n, which);
 }
 
 // whether the processor and Windows can do AVX2
@@ -805,6 +935,28 @@ static bool HasAVX2 ()
 }
 static const bool s_hasAVX2 = HasAVX2 ();
 
+// How far a point's distance from a plane, worked out in floats, can be off: each product and sum
+// is rounded by at most 2^-24 of itself, and together they are at most the length of the point (at
+// most the square root of 3 times its biggest coordinate) for a normal of length 1.
+static float DistanceSlack (const soawinding_t *a, const soawinding_t *b)
+{
+	__m128 big = _mm_setzero_ps (), zero = _mm_setzero_ps ();
+	for (int w=0 ; w<2 ; w++, a=b)
+	{
+		for (int i=0 ; i<a->numvecs ; i++)
+		{
+			__m128 lo = _mm_min_ps (_mm_min_ps (a->x[i], a->y[i]), a->z[i]);
+			__m128 hi = _mm_max_ps (_mm_max_ps (a->x[i], a->y[i]), a->z[i]);
+			big = _mm_max_ps (big, _mm_max_ps (hi, _mm_sub_ps (zero, lo)));
+		}
+	}
+	big = _mm_max_ps (big, _mm_movehl_ps (big, big));
+	big = _mm_max_ss (big, _mm_shuffle_ps (big, big, 1));
+	float f;
+	_mm_store_ss (&f, big);
+	return f * 3.3e-7f + 1e-7f;
+}
+
 // ClipToSeperators with the planes made once, an edge or two at a time when a target needs them
 static FLOW_NOINLINE winding_t *ClipToCachedSeperators (sepcache_t *cache, winding_t *source, winding_t *pass, winding_t *target, bool flipclip, pstack_t *stack)
 {
@@ -814,6 +966,8 @@ static FLOW_NOINLINE winding_t *ClipToCachedSeperators (sepcache_t *cache, windi
 		LoadWinding (pass, &cache->pass);
 		cache->count = cache->source.numpoints && cache->pass.numpoints ? 0 : -2;
 		cache->nextEdge = 0;
+		if (!cache->count)
+			cache->slack = DistanceSlack (&cache->source, &cache->pass);
 	}
 	soawinding_t buf[2];
 	soawinding_t *t = &buf[0], *other = &buf[1];
