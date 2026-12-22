@@ -54,6 +54,7 @@ jobs:
           foreach ($c in @(@('old1', 'old2'), @('new1', 'new2'), @('new1', 'new3'), @('new1', 'new4'), @('old1', 'new1'), @('old2', 'new1'))) { Write-Host "vbsp $($c[0]) / $($c[1])"; python compilers32\realtest\cmpbsp.py "C:\t\vbsp_$($c[0]).bsp" "C:\t\vbsp_$($c[1]).bsp" }
           foreach ($v in 'old', 'new') { Copy-Item C:\t\vbsp_old.bsp C:\t\map.bsp -Force; T "vvis $v" C:\t\$v\bin\vvis.exe C:\t\vvis_$v.txt $g; Copy-Item C:\t\map.bsp C:\t\vis_$v.bsp }
           python compilers32\realtest\cmpbsp.py C:\t\vis_old.bsp C:\t\vis_new.bsp
+          Copy-Item C:\t\vbsp_old.bsp C:\t\map.bsp -Force; T "vvis new -avx2" C:\t\new\bin\vvis.exe C:\t\vvis_a.txt (@('-avx2') + $g); Copy-Item C:\t\map.bsp C:\t\vis_a.bsp; Get-Content C:\t\vvis_a.txt | Select-String avx2; python compilers32\realtest\cmpbsp.py C:\t\vis_old.bsp C:\t\vis_a.bsp
           foreach ($set in @(@('final', $final), @('proplight', @('-ldr', '-StaticPropLighting')), @('plain', @('-ldr')))) {
             foreach ($t in 4) { foreach ($v in 'old', 'new') {
               Copy-Item C:\t\vis_old.bsp C:\t\map.bsp -Force
