@@ -207,11 +207,9 @@ static void ComputeConvexHull( mstudiomesh_t* pMesh, CUtlVector<CPhysConvex*> &c
 		ppVerts[i] = vertData->Position(i);
 	}
 
-	double t0 = Plat_FloatTime(); //TESTTIMER
 	CUtlVector<Vector> points;
 	CUtlVector<int> counts;
 	CHullPoints::Pieces( ppVerts, pMesh->numvertices, HULL_PIECE_POINTS, points, counts );
-	double t1 = Plat_FloatTime(); //TESTTIMER
 
 	// Generate the convex pieces from their verts
 	int nStart = convexHulls.Count();
@@ -243,7 +241,6 @@ static void ComputeConvexHull( mstudiomesh_t* pMesh, CUtlVector<CPhysConvex*> &c
 		}
 		convexHulls.AddToTail( pConvex );
 	}
-	Msg( "TIMER hull %d points, %d pieces: %.3f + %.3f s\n", pMesh->numvertices, convexHulls.Count() - nStart, t1 - t0, Plat_FloatTime() - t1 ); //TESTTIMER
 }
 
 
@@ -481,10 +478,8 @@ static void ComputeStaticPropLeaves( CPhysCollide* pCollide, Vector const& origi
 
 	// Find all leaves that intersect with the bounds
 	int tempNodeList[1024];
-	double t0 = Plat_FloatTime(); static double total; static int n; //TESTTIMER
 	ComputeConvexHullLeaves_R( 0, 0, tempNodeList, mins, maxs,
 		origin, angles, pCollide, leafList );
-	total += Plat_FloatTime() - t0; if ( ( ++n & 15 ) == 0 ) Msg( "TIMER leaves of %d props %.3f s\n", n, total ); //TESTTIMER
 }
 
 
