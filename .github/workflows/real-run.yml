@@ -1,0 +1,35 @@
+# Can the compilers run on the build machine, with the runtime files of Valve's free dedicated server?
+name: real run (test branch)
+on:
+  push:
+    branches: [vvis-faster]
+    paths: [".github/workflows/real-run.yml"]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Valve's dedicated server (runtime files)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory C:\steamcmd | Out-Null
+          Invoke-WebRequest https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip -OutFile C:\steamcmd\s.zip
+          Expand-Archive C:\steamcmd\s.zip C:\steamcmd
+          C:\steamcmd\steamcmd.exe +quit | Select-Object -Last 3
+          C:\steamcmd\steamcmd.exe +force_install_dir C:\sdkbase +login anonymous +app_update 244310 +quit | Select-Object -Last 5
+          Get-ChildItem C:\sdkbase | Format-Table Name
+          Get-ChildItem C:\sdkbase\bin -Filter *.dll | Format-Table Name, Length
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfCores, NumberOfLogicalProcessors
+      - name: Start the compilers with them
+        shell: pwsh
+        run: |
+          git fetch -q origin compilers32-build
+          New-Item -ItemType Directory C:\t\bin | Out-Null
+          foreach ($f in 'vbsp.exe', 'vvis.exe', 'vvis_dll.dll', 'vrad.exe', 'vrad_dll.dll') { cmd /c "git show origin/compilers32-build:$f > C:\t\bin\$f" }
+          Copy-Item C:\sdkbase\bin\*.dll C:\t\bin
+          Get-ChildItem C:\t\bin | Format-Table Name, Length
+          foreach ($e in 'vbsp', 'vvis', 'vrad') { Write-Host "--- $e"; & C:\t\bin\$e.exe 2>&1 | Select-Object -First 6; Write-Host "exit $LASTEXITCODE" }
+          exit 0
