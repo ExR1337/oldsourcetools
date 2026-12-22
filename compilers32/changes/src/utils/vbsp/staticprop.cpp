@@ -24,6 +24,9 @@
 #include "KeyValues.h"
 #include "hullpoints.h"
 
+// Old Source compilers: how many points a piece of a prop's hull has at most
+#define HULL_PIECE_POINTS	40
+
 static void SetCurrentModel( studiohdr_t *pStudioHdr );
 static void FreeCurrentModelVertexes();
 
@@ -192,7 +195,8 @@ bool LoadStudioModel( char const* pModelName, char const* pEntityType, CUtlBuffe
 //-----------------------------------------------------------------------------
 // Computes a convex hull from a studio mesh
 //-----------------------------------------------------------------------------
-static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh )
+// Old Source compilers: in pieces, which the physics library makes much faster (see hullpoints.h)
+static void ComputeConvexHull( mstudiomesh_t* pMesh, CUtlVector<CPhysConvex*> &convexHulls )
 {
 	// Generate a list of all verts in the mesh
 	Vector** ppVerts = (Vector**)stackalloc(pMesh->numvertices * sizeof(Vector*) );
@@ -203,14 +207,43 @@ static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh )
 		ppVerts[i] = vertData->Position(i);
 	}
 
-	// Old Source compilers: only the points the hull is made of (see hullpoints.h)
-	int nVerts = CHullPoints::Reduce( ppVerts, pMesh->numvertices );
-
-	// Generate a convex hull from the verts
 	double t0 = Plat_FloatTime(); //TESTTIMER
-	CPhysConvex *pHull = s_pPhysCollision->ConvexFromVerts( ppVerts, nVerts ); //TESTTIMER
-	Msg( "TIMER hull %d -> %d points %.3f s\n", pMesh->numvertices, nVerts, Plat_FloatTime() - t0 ); return pHull; //TESTTIMER
-	return s_pPhysCollision->ConvexFromVerts( ppVerts, nVerts );
+	CUtlVector<Vector> points;
+	CUtlVector<int> counts;
+	CHullPoints::Pieces( ppVerts, pMesh->numvertices, HULL_PIECE_POINTS, points, counts );
+	double t1 = Plat_FloatTime(); //TESTTIMER
+
+	// Generate the convex pieces from their verts
+	int nStart = convexHulls.Count();
+	for ( int i = 0, first = 0; i < counts.Count(); first += counts[i++] )
+	{
+		Vector *pPiece[HULL_PIECE_POINTS];
+		CUtlVector<Vector*> all;
+		Vector **ppPiece = pPiece;
+		if ( counts[i] > HULL_PIECE_POINTS )	// (a flat mesh, not in pieces)
+		{
+			all.SetCount( counts[i] );
+			ppPiece = all.Base();
+		}
+		for ( int j = 0; j < counts[i]; ++j )
+			ppPiece[j] = &points[first + j];
+		CPhysConvex *pConvex = s_pPhysCollision->ConvexFromVerts( ppPiece, counts[i] );
+		if ( !pConvex && counts.Count() > 1 )
+		{
+			// the library can't make a piece: the whole hull at once then, as before
+			while ( convexHulls.Count() > nStart )
+			{
+				s_pPhysCollision->ConvexFree( convexHulls.Tail() );
+				convexHulls.Remove( convexHulls.Count() - 1 );
+			}
+			for ( int j = 0; j < pMesh->numvertices; ++j )
+				ppVerts[j] = vertData->Position( j );
+			convexHulls.AddToTail( s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices ) );
+			break;
+		}
+		convexHulls.AddToTail( pConvex );
+	}
+	Msg( "TIMER hull %d points, %d pieces: %.3f + %.3f s\n", pMesh->numvertices, convexHulls.Count() - nStart, t1 - t0, Plat_FloatTime() - t1 ); //TESTTIMER
 }
 
 
@@ -233,7 +266,7 @@ CPhysCollide* ComputeConvexHull( studiohdr_t* pStudioHdr )
 				// NOTE: This won't work unless the model has been compiled
 				// with $staticprop
 				mstudiomesh_t *pStudioMesh = pStudioModel->pMesh( mesh );
-				convexHulls.AddToTail( ComputeConvexHull( pStudioMesh ) );
+				ComputeConvexHull( pStudioMesh, convexHulls );
 			}
 		}
 	}

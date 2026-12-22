@@ -134,6 +134,10 @@ private:
 		CUtlBuffer		m_VtxBuf;
 		CUtlVector<int>	m_textureShadowIndex;	// each texture has an index if this model casts texture shadows
 		CUtlVector<int>	m_triangleMaterialIndex;// each triangle has an index if this model casts texture shadows
+		// Old Source compilers: the convex hulls of the meshes of a model without a collision
+		// model (3 points a triangle, and how many triangles each mesh has; see hullpoints.h)
+		CUtlVector<Vector>	m_HullTris;
+		CUtlVector<int>		m_HullCounts;
 	};
 
 	struct MeshData_t
@@ -271,11 +275,42 @@ static CPhysConvex* ComputeConvexHull( mstudiomesh_t* pMesh, studiohdr_t *pStudi
 		ppVerts[i] = vertData->Position(i);
 	}
 
-	// Old Source compilers: only the points the hull is made of (see hullpoints.h)
-	int nVerts = CHullPoints::Reduce( ppVerts, pMesh->numvertices );
-
 	// Generate a convex hull from the verts
-	return s_pPhysCollision->ConvexFromVerts( ppVerts, nVerts );
+	return s_pPhysCollision->ConvexFromVerts( ppVerts, pMesh->numvertices );
+}
+
+
+//-----------------------------------------------------------------------------
+// Old Source compilers: the same convex hulls, one for each mesh, but as triangles and without
+// the physics library, which takes seconds for a hull of a few hundred points. false: a mesh has
+// none (it is flat).
+//-----------------------------------------------------------------------------
+static bool ComputeHullTriangles( studiohdr_t* pStudioHdr, CUtlVector<Vector> &tris, CUtlVector<int> &counts )
+{
+	for (int body = 0; body < pStudioHdr->numbodyparts; ++body )
+	{
+		mstudiobodyparts_t *pBodyPart = pStudioHdr->pBodypart( body );
+		for( int model = 0; model < pBodyPart->nummodels; ++model )
+		{
+			mstudiomodel_t *pStudioModel = pBodyPart->pModel( model );
+			for( int mesh = 0; mesh < pStudioModel->nummeshes; ++mesh )
+			{
+				mstudiomesh_t *pMesh = pStudioModel->pMesh( mesh );
+				const mstudio_meshvertexdata_t *vertData = pMesh->GetVertexData( (void *)pStudioHdr );
+				if ( !vertData )
+					return false;
+				CUtlVector<Vector*> verts;
+				verts.SetCount( pMesh->numvertices );
+				for ( int i = 0; i < pMesh->numvertices; ++i )
+					verts[i] = vertData->Position( i );
+				int nBefore = tris.Count();
+				if ( !CHullPoints::Triangles( verts.Base(), verts.Count(), tris ) )
+					return false;
+				counts.AddToTail( ( tris.Count() - nBefore ) / 3 );
+			}
+		}
+	}
+	return counts.Count() > 0;
 }
 
 
@@ -941,8 +976,12 @@ void CVradStaticPropMgr::CreateCollisionModel( char const* pModelName )
 
 		// CPhysCollide* pPhys = CreatePhysCollide( pHdr, pVtxHdr );
 		// Old Source compilers: not with -StaticPropPolys, nothing uses it then
-		if ( !g_bStaticPropPolys )
+		if ( !g_bStaticPropPolys && !ComputeHullTriangles( pHdr, m_StaticPropDict[i].m_HullTris, m_StaticPropDict[i].m_HullCounts ) )
+		{
+			m_StaticPropDict[i].m_HullTris.Purge();
+			m_StaticPropDict[i].m_HullCounts.Purge();
 			m_StaticPropDict[i].m_pModel = ComputeConvexHull( pHdr );
+		}
 	}
 
 	// clone it
@@ -1794,7 +1833,32 @@ void CVradStaticPropMgr::AddPolysForRayTrace( void )
 		// If not using static prop polys, use AABB
 		if ( !g_bStaticPropPolys )
 		{
-			if ( dict.m_pModel )
+			if ( dict.m_HullCounts.Count() )
+			{
+				// Old Source compilers: the hulls made without the physics library, as below
+				VMatrix xform;
+				xform.SetupMatrixOrgAngles ( prop.m_Origin, prop.m_Angles );
+				int nVert = 0;
+				for ( int nConvex = 0; nConvex < dict.m_HullCounts.Count(); ++nConvex )
+				{
+					int nEnd = nVert + dict.m_HullCounts[nConvex] * 3;
+					Vector center( 0.0f, 0.0f, 0.0f );
+					for ( int i = nVert; i < nEnd; ++i )
+						center += xform.VMul4x3( dict.m_HullTris[i] );
+					center *= 1.0f / ( nEnd - nVert );
+					for ( ; nVert < nEnd; nVert += 3 )
+					{
+						Vector verts[3];
+						for ( int i = 0; i < 3; ++i )
+							verts[i] = xform.VMul4x3( dict.m_HullTris[nVert + i] );
+						Vector front = ( verts[0] + verts[1] + verts[2] ) * ( 1.0f / 3.0f ) - center;
+						g_RtEnv.AddTriangle ( TRACE_ID_STATICPROP | nProp, verts[0], verts[1], verts[2], fullCoverage,
+							RayTraceFrontFlag( verts[0], verts[1], verts[2], front ), 0 );
+					}
+				}
+				m_PropFrontKnown[nProp] = true;
+			}
+			else if ( dict.m_pModel )
 			{
 				VMatrix xform;
 				xform.SetupMatrixOrgAngles ( prop.m_Origin, prop.m_Angles );

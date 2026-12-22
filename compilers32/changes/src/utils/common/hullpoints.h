@@ -4,9 +4,10 @@
 //
 // vbsp gives the physics library every vertex of every static prop model's mesh to make a
 // convex hull of (which leaves a prop touches is worked out with it), and vrad does the same
-// for models without a collision model. That takes the library very long when there are
-// thousands. Points inside of the hull don't change it, so only the ones it is made of are given
-// to the library: the hull stays the same.
+// for models without a collision model. The library is very slow at that: 0.4 seconds for a hull
+// of 200 points, 20 seconds for one of 670. So the hull is made here (points inside of it don't
+// matter), and the library, where it is needed, gets it in pieces of a few points: a convex
+// shape is the sum of the convex pieces between parts of its surface and a point in its middle.
 //
 //=============================================================================//
 
@@ -39,6 +40,92 @@ public:
 				ppVerts[nOut++] = ppVerts[i];
 		}
 		return nOut;
+	}
+
+	// The triangles of the convex hull, three points each, counter-clockwise seen from outside.
+	// false: it can't be made (a flat mesh).
+	static bool Triangles( Vector **ppVerts, int nVerts, CUtlVector<Vector> &tris )
+	{
+		nVerts = RemoveDoubles( ppVerts, nVerts );
+		CHullPoints hull( ppVerts, nVerts );
+		if ( nVerts < 4 || !hull.Build() )
+			return false;
+		for ( int f = 0; f < hull.m_Faces.Count(); f++ )
+		{
+			for ( int i = 0; i < 3 && !hull.m_Faces[f].gone; i++ )
+				tris.AddToTail( *ppVerts[hull.m_Faces[f].v[i]] );
+		}
+		return true;
+	}
+
+	// The convex hull in convex pieces that together are exactly it: points has the points of one
+	// piece after the other, counts how many each has. A hull of at most nMaxPoints is one piece.
+	static void Pieces( Vector **ppVerts, int nVerts, int nMaxPoints, CUtlVector<Vector> &points, CUtlVector<int> &counts )
+	{
+		nVerts = RemoveDoubles( ppVerts, nVerts );
+		CHullPoints hull( ppVerts, nVerts );
+		bool bMade = nVerts > nMaxPoints && hull.Build();
+		int nUsed = 0;
+		Vector middle( 0, 0, 0 );
+		for ( int i = 0; i < nVerts; i++ )
+		{
+			if ( !bMade || hull.m_Used[i] )
+			{
+				nUsed++;
+				middle += *ppVerts[i];
+			}
+		}
+		middle *= 1.0f / max( nUsed, 1 );
+		if ( !bMade || nUsed <= nMaxPoints )
+		{
+			for ( int i = 0; i < nVerts; i++ )
+			{
+				if ( !bMade || hull.m_Used[i] )
+					points.AddToTail( *ppVerts[i] );
+			}
+			counts.AddToTail( nUsed );
+			return;
+		}
+		// parts of the surface that hang together, each with the point in the middle
+		CUtlVector<int> have;		// the piece a point was last added to
+		have.SetCount( nVerts );
+		for ( int i = 0; i < nVerts; i++ )
+			have[i] = -1;
+		for ( int f = 0; f < hull.m_Faces.Count(); f++ )
+			hull.m_Faces[f].mark = hull.m_Faces[f].gone ? 1 : 0;	// 1: done
+		CUtlVector<int> todo;
+		for ( int f = 0; f < hull.m_Faces.Count(); f++ )
+		{
+			if ( hull.m_Faces[f].mark )
+				continue;
+			int nPiece = counts.Count(), nPoints = 1;
+			points.AddToTail( middle );
+			todo.RemoveAll();
+			todo.AddToTail( f );
+			for ( int t = 0; t < todo.Count(); t++ )
+			{
+				face_t &face = hull.m_Faces[todo[t]];
+				if ( face.mark )
+					continue;
+				int nNew = 0;
+				for ( int i = 0; i < 3; i++ )
+					nNew += have[face.v[i]] != nPiece;
+				if ( nPoints + nNew > nMaxPoints )
+					continue;		// (it starts or joins a later piece)
+				face.mark = 1;
+				for ( int i = 0; i < 3; i++ )
+				{
+					if ( have[face.v[i]] != nPiece )
+					{
+						have[face.v[i]] = nPiece;
+						points.AddToTail( *ppVerts[face.v[i]] );
+						nPoints++;
+					}
+					todo.AddToTail( face.next[i] );
+				}
+			}
+			counts.AddToTail( nPoints );
+		}
 	}
 
 private:
