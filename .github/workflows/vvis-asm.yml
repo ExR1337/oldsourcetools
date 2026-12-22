@@ -4,7 +4,7 @@ on:
   push:
     branches: [vvis-faster]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-2022
@@ -28,11 +28,19 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
           call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x86 || exit /b 1
-          cl /nologo /c /O2 /Ob2 /Oi /Ot /Oy- /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /EHsc /D WIN32 /D _WIN32 /D NDEBUG /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /FAs /Faharness.asm harness.cpp || exit /b 1
+          cl /nologo /c /O2 /Ob2 /Oi /Ot /Oy- /GF /Gm- /MT /GS /Gy /arch:SSE /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /GR /EHsc /D WIN32 /D _WIN32 /D NDEBUG /D _CRT_SECURE_NO_DEPRECATE /D _CRT_NONSTDC_NO_DEPRECATE /FA /Faharness.asm harness.cpp || exit /b 1
           link /nologo /LARGEADDRESSAWARE /STACK:4194304 /OUT:visbench.exe harness.obj || exit /b 1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: visbench
-          path: |
-            compilers32/vvisbench/visbench.exe
-            compilers32/vvisbench/harness.asm
+      - name: Put it on the vvis-listing branch
+        shell: pwsh
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          New-Item -ItemType Directory -Force ..\keep | Out-Null
+          Copy-Item compilers32\vvisbench\visbench.exe, compilers32\vvisbench\harness.asm ..\keep
+          git checkout -q --orphan vvis-listing
+          git rm -rfq --cached .
+          Get-ChildItem -Force -Exclude .git | Remove-Item -Recurse -Force
+          Copy-Item ..\keep\* .
+          git add visbench.exe harness.asm
+          git commit -q -m "vvis comparison program built by run $env:GITHUB_RUN_ID"
+          git push -q -f origin vvis-listing
