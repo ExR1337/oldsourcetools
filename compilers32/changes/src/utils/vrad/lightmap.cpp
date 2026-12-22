@@ -2641,7 +2641,9 @@ static void ResampleLightAt4Points( SSE_SampleInfo_t& info, int lightStyleIndex,
 bool PointsInWinding ( FourVectors const & point, winding_t *w, int &invalidBits )
 {
 	FourVectors edge, toPt, cross, testCross, p0, p1;
-	fltx4 invalidMask;
+	// Old Source compilers: Valve's vrad never set this, so points inside of the winding were
+	// left out by chance, by what happened to be in memory
+	fltx4 invalidMask = Four_Zeros;
 
 	//
 	// get the first normal to test
@@ -2801,6 +2803,10 @@ static void ComputeLightmapGradients( SSE_SampleInfo_t& info, bool const* pHasPr
 	int h = info.m_LightmapHeight;
 	facelight_t* fl = info.m_pFaceLight;
 
+// Old Source compilers: a luxel without a sample has no intensity (-1, see
+// BuildSupersampleFaceLights); Valve's vrad compared with what happened to be in memory
+#define LUXEL_GRADIENT( k ) if ( pIntensity[k] >= 0.0f ) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[k] ) )
+
 	for (int i=0 ; i<fl->numsamples ; i++)
 	{
 		// Don't supersample the same sample twice
@@ -2817,20 +2823,21 @@ static void ComputeLightmapGradients( SSE_SampleInfo_t& info, bool const* pHasPr
 
 			if (sample.t > 0)
 			{
-				if (sample.s > 0)   gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-1-w] ) );
-				gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-w] ) );
-				if (sample.s < w-1) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+1-w] ) );
+				if (sample.s > 0)   { LUXEL_GRADIENT( j-1-w ); }
+				{ LUXEL_GRADIENT( j-w ); }
+				if (sample.s < w-1) { LUXEL_GRADIENT( j+1-w ); }
 			}
 			if (sample.t < h-1)
 			{
-				if (sample.s > 0)   gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-1+w] ) );
-				gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+w] ) );
-				if (sample.s < w-1) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+1+w] ) );
+				if (sample.s > 0)   { LUXEL_GRADIENT( j-1+w ); }
+				{ LUXEL_GRADIENT( j+w ); }
+				if (sample.s < w-1) { LUXEL_GRADIENT( j+1+w ); }
 			}
-			if (sample.s > 0)   gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j-1] ) );
-			if (sample.s < w-1) gradient[i] = max( gradient[i], fabs( pIntensity[j] - pIntensity[j+1] ) );
+			if (sample.s > 0)   { LUXEL_GRADIENT( j-1 ); }
+			if (sample.s < w-1) { LUXEL_GRADIENT( j+1 ); }
 		}
 	}
+#undef LUXEL_GRADIENT
 }
 
 //-----------------------------------------------------------------------------
@@ -2879,6 +2886,9 @@ static void BuildSupersampleFaceLights( lightinfo_t& l, SSE_SampleInfo_t& info, 
 	// We're going to store the maximum intensity of all bumped samples at each sample location
 	float* pGradient = (float*)stackalloc( info.m_pFaceLight->numsamples * sizeof(float) );
 	float* pSampleIntensity = (float*)stackalloc( info.m_NormalCount * info.m_LightmapSize * sizeof(float) );
+
+	for (int i=0 ; i<info.m_NormalCount * info.m_LightmapSize ; i++)
+		pSampleIntensity[i] = -1.0f;	// (no sample there)
 
 	// Compute the maximum intensity of all lighting associated with this lightstyle
 	// for all bumped lighting
