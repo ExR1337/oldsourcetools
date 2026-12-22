@@ -124,7 +124,7 @@ portals don't crash it.
 
 It was checked against Valve's vvis built with the same compiler and settings, one thread
 each, on public Source maps: every portal's visibility was the same, bit for bit, and it was
-about 3 times faster. With several threads, Valve's vvis doesn't give exactly the
+2.3 to 3 times faster. With several threads, Valve's vvis doesn't give exactly the
 same result from run to run: portals that other threads have already finished let it skip
 work, and which ones are finished depends on timing. That moves a cluster pair or two, and
 the faster vvis behaves the same way.
